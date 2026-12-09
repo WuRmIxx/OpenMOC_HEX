@@ -1,0 +1,1737 @@
+diff --git a/config.py b/config.py
+index 29a6b16..f43564f 100644
+--- a/config.py
++++ b/config.py
+@@ -133,6 +133,7 @@ class configuration:
+                       'src/Track3D.cpp',
+                       'src/TrackGenerator.cpp',
+                       'src/TrackGenerator3D.cpp',
++                      'src/TrackGeneratorSector.cpp',
+                       'src/TrackTraversingAlgorithms.cpp',
+                       'src/TraverseSegments.cpp',
+                       'src/Universe.cpp',
+diff --git a/openmoc/swig/openmoc.i b/openmoc/swig/openmoc.i
+index 2924523..b093e9a 100644
+--- a/openmoc/swig/openmoc.i
++++ b/openmoc/swig/openmoc.i
+@@ -40,6 +40,7 @@
+   #include "../../src/Track3D.h"
+   #include "../../src/TrackGenerator.h"
+   #include "../../src/TrackGenerator3D.h"
++  #include "../../src/TrackGeneratorSector.h"
+   #include "../../src/TraverseSegments.h"
+   #include "../../src/TrackTraversingAlgorithms.h"
+   #include "../../src/Universe.h"
+@@ -173,6 +174,7 @@ namespace std {
+ %include ../../src/Track3D.h
+ %include ../../src/TrackGenerator.h
+ %include ../../src/TrackGenerator3D.h
++%include ../../src/TrackGeneratorSector.h
+ %include ../../src/TraverseSegments.h
+ %include ../../src/TrackTraversingAlgorithms.h
+ %include ../../src/Universe.h
+diff --git a/openmoc/swig/thisown.i b/openmoc/swig/thisown.i
+index 4239dfd..7811cf5 100644
+--- a/openmoc/swig/thisown.i
++++ b/openmoc/swig/thisown.i
+@@ -175,6 +175,19 @@
+         universe.thisown = False
+ %}
+ 
++/* Keep a HexLattice tile's Universe alive after the Python proxy is released. */
++%pythonappend HexLattice::setUniverse %{
++        if 'universe' in locals():
++            universe = locals()['universe']
++        elif 'args' in locals() and 'universe' in locals()['args']:
++            universe = locals()['args']['universe']
++        elif 'kwargs' in locals() and 'universe' in locals()['kwargs']:
++            universe = locals()['kwargs']['universe']
++        else:
++            universe = locals()['args'][2]
++        universe.thisown = False
++%}
++
+ /* Python must free memory for each Universe that is not in a Lattice */
+ %pythonappend Lattice::removeUniverse %{
+         # SWIG 3
+diff --git a/src/Geometry.cpp b/src/Geometry.cpp
+index aede4ed..5d7b6fb 100644
+--- a/src/Geometry.cpp
++++ b/src/Geometry.cpp
+@@ -1870,13 +1870,10 @@ void Geometry::getFSRKeyFast(LocalCoords* coords, std::string& key) {
+  * @return the number of digits in base 10 of a number
+  */
+ int Geometry::getNumDigits(int number) {
+-  if (number < 0)
+-    log_printf(ERROR, "Trying to get the digits of negative number %d", number);
+-  int ref = 10;
+-  int num_digits = 1;
+-  while (number >= ref) {
++  int num_digits = number < 0 ? 2 : 1;
++  while (number <= -10 || number >= 10) {
+     num_digits++;
+-    ref *= 10;
++    number /= 10;
+   }
+   return num_digits;
+ }
+@@ -1891,19 +1888,16 @@ int Geometry::getNumDigits(int number) {
+  * @return the number of digits in base 10 of a number
+  */
+ void Geometry::printToString(std::string& str, int& index, int value) {
+-
+-  char digits[10] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'};
+-
+-  int num_digits = getNumDigits(value);
+-  for (int i=0; i < num_digits; i++) {
+-    int base = 1;
+-    for (int j=0; j < num_digits - i - 1; j++)
+-      base *= 10;
+-    char digit = digits[value / base];
+-    str.at(index+i) = digit;
+-    value -= (value / base) * base;
+-  }
+-  index += num_digits;
++  bool negative = value < 0;
++  int end = index + getNumDigits(value);
++  int position = end;
++  do {
++    str.at(--position) = '0' + std::abs(value % 10);
++    value /= 10;
++  } while (value != 0);
++  if (negative)
++    str.at(index) = '-';
++  index = end;
+ }
+ 
+ 
+@@ -3528,7 +3522,15 @@ std::vector<double> Geometry::getUniqueZHeights(bool include_overlaid_mesh) {
+ 
+     /* Check if universe is actually a lattice */
+     universeType type = curr_universe->getType();
+-    if (type == LATTICE) {
++    if (type == HEX_LATTICE) {
++      Lattice* lattice = static_cast<Lattice*>(curr_universe);
++      double offset = z_offset + lattice->getOffset()->getZ();
++      for (const auto& fill : lattice->getUniqueUniverses()) {
++        universes.push_back(fill.second);
++        offsets.push_back(offset);
++      }
++    }
++    else if (type == LATTICE) {
+ 
+       /* Get lattice dimensions */
+       Lattice* lattice = static_cast<Lattice*>(curr_universe);
+@@ -3704,6 +3706,12 @@ std::vector<double> Geometry::getUniqueZPlanes() {
+  */
+ void Geometry::dumpToFile(std::string filename) {
+ 
++  std::map<int, Universe*> all_universes = getAllUniverses();
++  for (const auto& entry : all_universes) {
++    if (entry.second->getType() == HEX_LATTICE)
++      log_printf(ERROR, "Geometry restart files do not support HexLattice");
++  }
++
+   FILE* out;
+   out = fopen(filename.c_str(), "w");
+   if (out == NULL)
+@@ -3787,7 +3795,6 @@ void Geometry::dumpToFile(std::string filename) {
+   /* Retrieve all surfaces, cells, and universes */
+   std::map<int, Surface*> all_surfaces = getAllSurfaces();
+   std::map<int, Cell*> all_cells = _root_universe->getAllCells();
+-  std::map<int, Universe*> all_universes = _root_universe->getAllUniverses();
+ 
+   std::map<int, Surface*>::iterator surface_iter;
+   std::map<int, Cell*>::iterator cell_iter;
+diff --git a/src/HexagonalBoundary.h b/src/HexagonalBoundary.h
+new file mode 100644
+index 0000000..2902091
+--- /dev/null
++++ b/src/HexagonalBoundary.h
+@@ -0,0 +1,54 @@
++#ifndef HEXAGONALBOUNDARY_H_
++#define HEXAGONALBOUNDARY_H_
++
++#include "Point.h"
++#include "boundary_type.h"
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++class Universe;
++
++/* Ordered outward unit normals, also the directions to the six neighbors. */
++inline std::array<std::array<double, 2>, 6> hexFaceNormals(int orientation) {
++  const double s = std::sqrt(3.0) / 2.0;
++  if (orientation == 0)
++    return {{{1.0, 0.0}, {0.5, s}, {-0.5, s}, {-1.0, 0.0}, {-0.5, -s}, {0.5, -s}}};
++  return {{{s, 0.5}, {0.0, 1.0}, {-s, 0.5}, {-s, -0.5}, {0.0, -1.0}, {s, -0.5}}};
++}
++
++inline bool isFiniteHexParameter(double value) {
++  /* The default build uses -ffast-math, which can fold std::isfinite away. */
++  static_assert(std::numeric_limits<double>::is_iec559 &&
++                sizeof(double) == sizeof(std::uint64_t),
++                "Expected IEEE-754 binary64 coordinates");
++  std::uint64_t bits;
++  std::memcpy(&bits, &value, sizeof(bits));
++  constexpr std::uint64_t exponent = 0x7ff0000000000000ULL;
++  return (bits & exponent) != exponent;
++}
++
++/** Lateral faces of a triangular or hexagonal prism enclosing a root cell. */
++struct PlanarPolygonBoundary {
++  struct Face {
++    double nx, ny;  /* Unit outward normal */
++    double offset;  /* Plane equation: nx*x + ny*y = offset */
++    boundaryType boundary;
++  };
++
++  Point origin;
++  int num_faces;
++  double side_length;
++  std::array<Face, 6> faces;
++  /* Counterclockwise vertices relative to origin. Face i begins at vertex i. */
++  std::array<Point, 6> vertices;
++
++  boundaryType axisBoundary(int axis, bool maximum, double& extent) const;
++};
++
++bool getHexagonalBoundary(const Universe& universe, PlanarPolygonBoundary& boundary);
++bool getEquilateralBoundary(const Universe& universe, PlanarPolygonBoundary& boundary);
++
++#endif /* HEXAGONALBOUNDARY_H_ */
+diff --git a/src/Region.cpp b/src/Region.cpp
+index e880aa5..d212a1f 100644
+--- a/src/Region.cpp
++++ b/src/Region.cpp
+@@ -1,4 +1,5 @@
+ #include "Region.h"
++#include "HexagonalBoundary.h"
+ #include <cmath>
+ 
+ /**
+@@ -1033,3 +1034,106 @@ void RectangularPrism::setBoundaryType(boundaryType boundary_type) {
+   for (iter = all_surfaces.begin(); iter != all_surfaces.end(); iter++)
+     iter->second->getSurface()->setBoundaryType(boundary_type);
+ }
++
++
++/**
++ * @brief Builds a regular hexagonal prism from six lateral halfspaces.
++ * @param pitch distance between opposite faces in cm
++ * @param center_x center coordinate along X in cm
++ * @param center_y center coordinate along Y in cm
++ * @param orientation 0 for faces perpendicular to X, 30 for faces
++ *        perpendicular to Y
++ */
++Hex::Hex(double pitch, double center_x, double center_y, int orientation)
++    : _center_x(center_x), _center_y(center_y), _orientation(orientation) {
++  if (!isFiniteHexParameter(pitch) || pitch <= 0.0 || pitch >= FLT_INFINITY)
++    log_printf(ERROR, "Hex pitch must be positive and finite");
++  if (!isFiniteHexParameter(center_x) || !isFiniteHexParameter(center_y) ||
++      std::abs(center_x) >= FLT_INFINITY || std::abs(center_y) >= FLT_INFINITY)
++    log_printf(ERROR, "Hex center coordinates must be finite");
++  if (orientation != 0 && orientation != 30)
++    log_printf(ERROR, "Hex orientation must be 0 or 30 degrees");
++
++  double apothem = pitch / 2.0;
++  double radius = pitch / std::sqrt(3.0);
++  _half_width_x = orientation == 0 ? apothem : radius;
++  _half_width_y = orientation == 0 ? radius : apothem;
++
++  const auto normals = hexFaceNormals(orientation);
++  for (size_t face = 0; face < _faces.size(); ++face) {
++    double nx = normals[face][0];
++    double ny = normals[face][1];
++    double offset = nx * center_x + ny * center_y + apothem;
++    _faces[face] = std::make_shared<Plane>(nx, ny, 0.0, -offset);
++    Halfspace halfspace(-1, _faces[face].get());
++    addNode(&halfspace);
++  }
++}
++
++
++/** @brief Copies the region tree and retains ownership of the shared planes. */
++Hex::Hex(const Hex& other)
++    : _faces(other._faces), _center_x(other._center_x), _center_y(other._center_y),
++      _half_width_x(other._half_width_x), _half_width_y(other._half_width_y),
++      _orientation(other._orientation) {
++  for (Region* node : other._nodes)
++    addNode(node);
++}
++
++
++Hex* Hex::clone() {
++  return new Hex(*this);
++}
++
++
++double Hex::getMinX() {
++  return _center_x - _half_width_x;
++}
++
++
++double Hex::getMaxX() {
++  return _center_x + _half_width_x;
++}
++
++
++double Hex::getMinY() {
++  return _center_y - _half_width_y;
++}
++
++
++double Hex::getMaxY() {
++  return _center_y + _half_width_y;
++}
++
++
++/* The two faces incident to an extremal vertex can have different conditions. */
++boundaryType Hex::sharedBoundary(int first, int second) const {
++  boundaryType boundary = _faces[first]->getBoundaryType();
++  return boundary == _faces[second]->getBoundaryType() ? boundary : BOUNDARY_NONE;
++}
++
++
++boundaryType Hex::getMinXBoundaryType() {
++  return _orientation == 0 ? _faces[3]->getBoundaryType() : sharedBoundary(2, 3);
++}
++
++
++boundaryType Hex::getMaxXBoundaryType() {
++  return _orientation == 0 ? _faces[0]->getBoundaryType() : sharedBoundary(5, 0);
++}
++
++
++boundaryType Hex::getMinYBoundaryType() {
++  return _orientation == 0 ? sharedBoundary(4, 5) : _faces[4]->getBoundaryType();
++}
++
++
++boundaryType Hex::getMaxYBoundaryType() {
++  return _orientation == 0 ? sharedBoundary(1, 2) : _faces[1]->getBoundaryType();
++}
++
++
++void Hex::setBoundaryType(boundaryType boundary_type) {
++  for (const auto& face : _faces)
++    face->setBoundaryType(boundary_type);
++}
+diff --git a/src/Region.h b/src/Region.h
+index daeaf1d..946a517 100644
+--- a/src/Region.h
++++ b/src/Region.h
+@@ -12,7 +12,9 @@
+ #endif
+ #include "Surface.h"
+ #include "boundary_type.h"
++#include <array>
+ #include <limits>
++#include <memory>
+ #endif
+ 
+ /* Forward declarations to resolve circular dependencies */
+@@ -20,6 +22,7 @@ class Intersection;
+ class Union;
+ class Complement;
+ class Halfspace;
++class Plane;
+ 
+ /**
+  * @enum regionType
+@@ -172,4 +175,34 @@ public:
+   void setBoundaryType(boundaryType boundary_type);
+ };
+ 
++/** A regular hexagonal prism extending infinitely along Z. */
++class Hex : public Intersection {
++
++private:
++  std::array<std::shared_ptr<Plane>, 6> _faces;
++  double _center_x, _center_y;
++  double _half_width_x, _half_width_y;
++  int _orientation;
++
++  Hex(const Hex& other);
++  Hex& operator=(const Hex&) = delete;
++
++  boundaryType sharedBoundary(int first, int second) const;
++
++public:
++  Hex(double pitch, double center_x=0.0, double center_y=0.0,
++      int orientation=0);
++
++  Hex* clone();
++  double getMinX();
++  double getMaxX();
++  double getMinY();
++  double getMaxY();
++  boundaryType getMinXBoundaryType();
++  boundaryType getMaxXBoundaryType();
++  boundaryType getMinYBoundaryType();
++  boundaryType getMaxYBoundaryType();
++  void setBoundaryType(boundaryType boundary_type);
++};
++
+ #endif /* REGION_H_ */
+diff --git a/src/TrackGenerator.cpp b/src/TrackGenerator.cpp
+index 7b86a56..64a9af3 100644
+--- a/src/TrackGenerator.cpp
++++ b/src/TrackGenerator.cpp
+@@ -1,6 +1,29 @@
+ #include "TrackGenerator.h"
++#include "HexagonalBoundary.h"
++#include "Region.h"
+ #include "TrackTraversingAlgorithms.h"
++#include <algorithm>
+ #include <iomanip>
++#include <memory>
++
++
++namespace {
++
++struct PolygonTrackFamily {
++  double phi;
++  double spacing;
++  std::array<int, 6> vertex_lines;
++  int first_uid;
++  int num_tracks;
++};
++
++/* A face is divided into equal slots, with one track crossing each midpoint.
++ * Slots follow the face counterclockwise for both incident and reflected rays. */
++int trackIndexOnFace(int first_line, int last_line, int slot) {
++  return first_line < last_line ? first_line + slot : first_line - slot - 1;
++}
++
++} // namespace
+ 
+ /**
+  * @brief Constructor for the TrackGenerator assigns default values.
+@@ -949,6 +972,29 @@ segmentationType TrackGenerator::getSegmentFormation() {
+  */
+ void TrackGenerator::initializeTracks() {
+ 
++  Universe* root = _geometry->getRootUniverse();
++  PlanarPolygonBoundary polygon;
++  if (getHexagonalBoundary(*root, polygon) || getEquilateralBoundary(*root, polygon)) {
++    initializePolygonTracks(polygon);
++    return;
++  }
++
++  /* The rectangular connection rules cannot reflect off inclined planes. */
++  for (const auto& cell : root->getCells()) {
++    for (const auto& entry : cell.second->getSurfaces()) {
++      Surface* surface = entry.second->getSurface();
++      if (surface->getSurfaceType() != PLANE ||
++          surface->getBoundaryType() == BOUNDARY_NONE)
++        continue;
++      Plane* plane = static_cast<Plane*>(surface);
++      int nonzero_components = (plane->getA() != 0.0) + (plane->getB() != 0.0) +
++                               (plane->getC() != 0.0);
++      if (nonzero_components > 1)
++        log_printf(ERROR, "Inclined track boundary %d requires a regular "
++                   "hexagonal or equilateral triangular root cell", surface->getId());
++    }
++  }
++
+   /* Make sure that the width and height of the Geometry are nonzero */
+   if (_geometry->getWidthX() <= 0 || _geometry->getWidthY() <= 0)
+     log_printf(ERROR, "The total height and width of the Geometry must"
+@@ -1077,6 +1123,214 @@ void TrackGenerator::initializeTracks() {
+ }
+ 
+ 
++/**
++ * @brief Builds azimuths and tracks that close under specular reflection at
++ *        the lateral faces of a regular hexagon or equilateral triangle.
++ */
++void TrackGenerator::initializePolygonTracks(const PlanarPolygonBoundary& polygon) {
++  const int num_faces = polygon.num_faces;
++  if (_segment_formation != EXPLICIT_2D || _geometry->isDomainDecomposed() ||
++      _geometry->getNumXModules() != 1 || _geometry->getNumYModules() != 1 ||
++      _geometry->getCmfd() != NULL)
++    log_printf(ERROR, "Polygon tracking requires 2D without CMFD, domain "
++               "decomposition or rectangular modules");
++
++  if (_num_azim < 12 || _num_azim % 12 != 0)
++    log_printf(ERROR, "Polygon tracking needs a positive multiple of 12 "
++               "azimuthal angles, got %d", _num_azim);
++  if (!isFiniteHexParameter(_azim_spacing) || _azim_spacing <= 0.0)
++    log_printf(ERROR, "Polygon tracking needs positive finite track spacing");
++
++  bool horizontal_face = false;
++  bool vertical_face = false;
++  for (int i = 0; i < num_faces; ++i) {
++    const auto& face = polygon.faces[i];
++    if (face.boundary != REFLECTIVE && face.boundary != VACUUM)
++      log_printf(ERROR, "Polygon faces must be REFLECTIVE or VACUUM");
++    horizontal_face |= std::abs(face.nx) < 1.e-10;
++    vertical_face |= std::abs(face.ny) < 1.e-10;
++  }
++  if (!horizontal_face && !vertical_face)
++    log_printf(ERROR, "Polygon tracking requires a face parallel "
++               "to X or Y for the azimuthal quadrature symmetry");
++
++  log_printf(NORMAL, "Initializing 2D %s tracks...",
++             num_faces == 6 ? "hexagonal" : "60-degree sector");
++
++  const double sixty = M_PI / 3.0;
++  const double side = polygon.side_length;
++  const double rotation = horizontal_face ? 0.0 : sixty / 2.0;
++  std::vector<PolygonTrackFamily> families;
++  families.reserve(_num_azim / 2);
++
++  /* Integer edge counts and the six-angle families in equations (1)-(4) of
++   * Wu et al. (2022). Refine the trial spacing if ceiling rounds two angles
++   * to the same ratio or rounds an angle onto the sector boundary. */
++  for (double trial_spacing = _azim_spacing;
++       families.size() < static_cast<size_t>(_num_azim / 2);
++       trial_spacing *= 0.5) {
++    families.clear();
++    double previous_phi = 0.0;
++    for (int s = 0; s < _num_azim / 12; ++s) {
++      double desired_phi = (2.0 * s + 1.0) * M_PI / _num_azim;
++      double m = std::ceil(side * std::sin(desired_phi) / trial_spacing);
++      double l = std::ceil(side * std::sin(sixty - desired_phi) / trial_spacing);
++      if (!(l > 0.0 && 2.0 * (m + l) <= std::numeric_limits<int>::max()))
++        log_printf(ERROR, "Polygon track spacing and angle count exceed "
++                   "the track index range");
++
++      double phi = std::atan2(std::sqrt(3.0) * m, 2.0 * l + m);
++      if (phi <= previous_phi || m >= l)
++        break;
++      previous_phi = phi;
++
++      double spacing = side * std::sin(phi) / m;
++      const double angles[6] = {phi, sixty - phi, sixty + phi,
++                                2 * sixty - phi, 2 * sixty + phi, M_PI - phi};
++      for (double angle : angles)
++        families.push_back({std::fmod(angle + rotation, M_PI), spacing, {}, 0, 0});
++    }
++  }
++
++  std::sort(families.begin(), families.end(),
++            [](const PolygonTrackFamily& a, const PolygonTrackFamily& b) {
++    return a.phi < b.phi;
++  });
++
++  int total_tracks = 0;
++  for (auto& family : families) {
++    double sin_phi = std::sin(family.phi);
++    double cos_phi = std::cos(family.phi);
++    double projections[6];
++    for (int i = 0; i < num_faces; ++i)
++      projections[i] = -sin_phi * polygon.vertices[i].getX()
++                       + cos_phi * polygon.vertices[i].getY();
++
++    /* All vertices project onto integer multiples of the track spacing.
++     * Putting tracks at half-integers keeps every track clear of vertices. */
++    double lower = *std::min_element(projections, projections + num_faces);
++    for (int i = 0; i < num_faces; ++i) {
++      double index = (projections[i] - lower) / family.spacing;
++      double rounded = std::round(index);
++      if (!(rounded <= std::numeric_limits<int>::max()) ||
++          std::abs(index - rounded) > 1.e-6)
++        log_printf(ERROR, "Polygon vertices do not align with the "
++                   "azimuthal track grid");
++      family.vertex_lines[i] = static_cast<int>(rounded);
++    }
++    family.num_tracks = *std::max_element(family.vertex_lines.begin(),
++                                          family.vertex_lines.begin() + num_faces);
++    family.first_uid = total_tracks;
++    if (family.num_tracks > std::numeric_limits<int>::max() - total_tracks)
++      log_printf(ERROR, "Too many polygon tracks for the track index range");
++    total_tracks += family.num_tracks;
++  }
++
++  const int num_families = families.size();
++  std::vector<std::unique_ptr<Track[]> > tracks(num_families);
++  std::unique_ptr<Track*[]> track_rows(new Track*[num_families]);
++  std::unique_ptr<int[]> track_counts(new int[num_families]);
++  std::unique_ptr<int[]> num_y(new int[num_families]());
++  std::unique_ptr<long[]> tracks_per_azim(new long[num_families]);
++
++  for (int a = 0; a < num_families; ++a) {
++    const auto& family = families[a];
++    tracks[a].reset(new Track[family.num_tracks]);
++    track_counts[a] = family.num_tracks;
++    tracks_per_azim[a] = family.num_tracks;
++    for (int i = 0; i < family.num_tracks; ++i) {
++      tracks[a][i].setPhi(family.phi);
++      tracks[a][i].setAzimIndex(a);
++      tracks[a][i].setXYIndex(i);
++    }
++
++    const double ux = std::cos(family.phi);
++    const double uy = std::sin(family.phi);
++    for (int i = 0; i < num_faces; ++i) {
++      const auto& face = polygon.faces[i];
++      int next = (i + 1) % num_faces;
++      int first = family.vertex_lines[i];
++      int last = family.vertex_lines[next];
++      int count = std::abs(last - first);
++      /* An increasing projection along the face means the forward direction
++       * has a positive component along the outward normal. */
++      bool outgoing_forward = first < last;
++
++      int partner_first = 0, partner_last = 0, partner_uid = -1;
++      if (face.boundary == REFLECTIVE) {
++        /* The two directions of each track share one azimuth in [0, pi).
++         * Specular reflection preserves the position and slot on the face. */
++        double normal_component = face.nx * ux + face.ny * uy;
++        double angle = std::atan2(uy - 2.0 * normal_component * face.ny,
++                                  ux - 2.0 * normal_component * face.nx);
++        if (angle < 0.0)
++          angle += M_PI;
++        auto partner = std::lower_bound(families.begin(), families.end(), angle,
++                                       [](const PolygonTrackFamily& f, double phi) {
++          return f.phi < phi;
++        });
++        if (partner != families.begin() && (partner == families.end() ||
++            angle - (partner - 1)->phi < partner->phi - angle))
++          --partner;
++        if (std::abs(partner->phi - angle) > 1.e-9)
++          log_printf(ERROR, "No polygon azimuth for the reflected track");
++        partner_first = partner->vertex_lines[i];
++        partner_last = partner->vertex_lines[next];
++        partner_uid = partner->first_uid;
++        if (std::abs(partner_last - partner_first) != count)
++          log_printf(ERROR, "Polygon reflection requires matching track "
++                     "counts on each face");
++      }
++
++      const Point& begin = polygon.vertices[i];
++      const Point& end = polygon.vertices[next];
++      for (int slot = 0; slot < count; ++slot) {
++        Track& track = tracks[a][trackIndexOnFace(first, last, slot)];
++        Point* point = outgoing_forward ? track.getEnd() : track.getStart();
++        double fraction = (slot + 0.5) / count;
++        point->setCoords(polygon.origin.getX() + begin.getX() + fraction *
++                         (end.getX() - begin.getX()),
++                         polygon.origin.getY() + begin.getY() + fraction *
++                         (end.getY() - begin.getY()));
++
++        int link = face.boundary == REFLECTIVE ? partner_uid +
++                   trackIndexOnFace(partner_first, partner_last, slot) : -1;
++        bool partner_forward = partner_first > partner_last;
++        if (outgoing_forward) {
++          track.setBCFwd(face.boundary);
++          track.setSurfaceOut(i);
++          track.setTrackNextFwd(link);
++          track.setTrackReflFwd(link);
++          track.setNextFwdFwd(partner_forward);
++        }
++        else {
++          track.setBCBwd(face.boundary);
++          track.setSurfaceIn(i);
++          track.setTrackNextBwd(link);
++          track.setTrackReflBwd(link);
++          track.setNextBwdFwd(partner_forward);
++        }
++      }
++    }
++  }
++
++  for (int a = 0; a < _num_azim / 4; ++a) {
++    _quadrature->setPhi(families[a].phi, a);
++    _quadrature->setAzimSpacing(families[a].spacing, a);
++  }
++
++  for (int a = 0; a < num_families; ++a)
++    track_rows[a] = tracks[a].release();
++  _tracks_2D = track_rows.release();
++  _num_2D_tracks = total_tracks;
++  _num_x = track_counts.release();
++  _num_y = num_y.release();
++  _tracks_per_azim = tracks_per_azim.release();
++  _contains_2D_tracks = true;
++  initializeTracksArray();
++}
++
++
+ /**
+  * @brief Initializes 2D Track reflections.
+  * @details This method computes the connecting Tracks for all 2D Tracks in
+diff --git a/src/TrackGenerator.h b/src/TrackGenerator.h
+index 5bece95..ba0e6a3 100644
+--- a/src/TrackGenerator.h
++++ b/src/TrackGenerator.h
+@@ -43,6 +43,8 @@ inline int sched_getcpu() {
+ }
+ #endif
+ 
++struct PlanarPolygonBoundary;
++
+ /**
+  * @class TrackGenerator TrackGenerator.h "src/TrackGenerator.h"
+  * @brief The TrackGenerator is dedicated to generating and storing Tracks
+@@ -144,6 +146,7 @@ protected:
+ 
+   /** Private class methods */
+   virtual void initializeTracks();
++  void initializePolygonTracks(const PlanarPolygonBoundary& polygon);
+   void initializeTrackReflections();
+   virtual void segmentize();
+   virtual void setContainsSegments(bool contains_segments);
+diff --git a/src/TrackGenerator3D.cpp b/src/TrackGenerator3D.cpp
+index 42829d1..711fb49 100644
+--- a/src/TrackGenerator3D.cpp
++++ b/src/TrackGenerator3D.cpp
+@@ -1550,6 +1550,11 @@ void TrackGenerator3D::setContainsSegments(bool contains_segments) {
+  */
+ void TrackGenerator3D::checkBoundaryConditions() {
+ 
++  for (const auto& entry : _geometry->getAllUniverses()) {
++    if (entry.second->getType() == HEX_LATTICE)
++      log_printf(ERROR, "HexLattice requires the 2D TrackGenerator");
++  }
++
+   /* Check X and Y boundaries */
+   TrackGenerator::checkBoundaryConditions();
+ 
+diff --git a/src/TrackGeneratorSector.cpp b/src/TrackGeneratorSector.cpp
+new file mode 100644
+index 0000000..3f74d4f
+--- /dev/null
++++ b/src/TrackGeneratorSector.cpp
+@@ -0,0 +1,428 @@
++#include "TrackGeneratorSector.h"
++#include "Universe.h"
++#include "Cell.h"
++#include "Surface.h"
++#include "Region.h"
++#include "Quadrature.h"
++#include <cmath>
++#include <algorithm>
++#include <map>
++
++namespace {
++
++struct Poly {
++  std::vector<double> x, y;
++  std::vector<int> lab;               /* label of edge i -> i+1 */
++};
++
++/* Sutherland-Hodgman clipping with edge labels: keeps a*x+b*y+d >= 0 */
++void clipHalfPlane(Poly& p, double a, double b, double d, int label) {
++  Poly q; size_t n = p.x.size();
++  const double eps = 1e-12;
++  for (size_t i = 0; i < n; i++) {
++    size_t j = (i + 1) % n;
++    double fi = a*p.x[i] + b*p.y[i] + d, fj = a*p.x[j] + b*p.y[j] + d;
++    bool in_i = fi >= -eps, in_j = fj >= -eps;
++    double t = (fi == fj) ? 0.0 : fi / (fi - fj);
++    double ix = p.x[i] + t*(p.x[j] - p.x[i]), iy = p.y[i] + t*(p.y[j] - p.y[i]);
++    if (in_i && in_j) {
++      q.x.push_back(p.x[i]); q.y.push_back(p.y[i]); q.lab.push_back(p.lab[i]);
++    } else if (in_i && !in_j) {
++      q.x.push_back(p.x[i]); q.y.push_back(p.y[i]); q.lab.push_back(p.lab[i]);
++      q.x.push_back(ix);     q.y.push_back(iy);     q.lab.push_back(label);
++    } else if (!in_i && in_j) {
++      q.x.push_back(ix);     q.y.push_back(iy);     q.lab.push_back(p.lab[i]);
++    }
++  }
++  /* remove duplicate consecutive vertices */
++  Poly r; n = q.x.size();
++  for (size_t i = 0; i < n; i++) {
++    size_t j = (i + 1) % n;
++    if (std::hypot(q.x[i]-q.x[j], q.y[i]-q.y[j]) < 1e-10) continue;
++    r.x.push_back(q.x[i]); r.y.push_back(q.y[i]); r.lab.push_back(q.lab[i]);
++  }
++  p = r;
++}
++
++struct Orbit { int n1, n2; double phi0, delta; };
++
++int gcd_int(int a, int b) { while (b) { int t = a % b; a = b; b = t; } return a; }
++
++} // namespace
++
++
++TrackGeneratorSector::TrackGeneratorSector(Geometry* geometry, int num_azim,
++                                           double azim_spacing)
++    : TrackGenerator(geometry, num_azim, azim_spacing) {
++  _reflective_mode = false;
++  _E_L = 0; _E_theta = 0; _even_orbits = false;
++  _spacing_tol = 0.10;
++}
++
++
++/** Build the polygonal domain from the Planes of the root universe. */
++void TrackGeneratorSector::collectPolygon() {
++
++  struct HP { double a, b, d; boundaryType bc; };
++  std::vector<HP> hps;
++
++  Universe* root = _geometry->getRootUniverse();
++  std::map<int, Cell*> cells = root->getCells();
++  for (std::map<int, Cell*>::iterator ci = cells.begin(); ci != cells.end(); ++ci) {
++    std::map<int, Halfspace*> surfs = ci->second->getSurfaces();
++    for (std::map<int, Halfspace*>::iterator si = surfs.begin();
++         si != surfs.end(); ++si) {
++      Surface* s = si->second->_surface;
++      int h = si->second->_halfspace;
++      surfaceType st = s->getSurfaceType();
++      if (st != PLANE && st != XPLANE && st != YPLANE) continue;
++      if (s->getBoundaryType() == BOUNDARY_NONE) continue;
++      Plane* pl = dynamic_cast<Plane*>(s);
++      if (pl == NULL) continue;
++      HP hp; hp.a = h*pl->getA(); hp.b = h*pl->getB(); hp.d = h*pl->getD();
++      hp.bc = s->getBoundaryType();
++      hps.push_back(hp);
++    }
++  }
++  if (hps.size() < 3)
++    log_printf(ERROR, "TrackGeneratorSector needs >= 3 Planes with a boundary "
++               "type (REFLECTIVE/VACUUM) in the root cell, found %d",
++               (int)hps.size());
++
++  const double B = 1.0e3;
++  Poly p;
++  double bx[4] = {-B, B, B, -B}, by[4] = {-B, -B, B, B};
++  for (int i = 0; i < 4; i++) { p.x.push_back(bx[i]); p.y.push_back(by[i]); p.lab.push_back(-1); }
++  for (size_t k = 0; k < hps.size(); k++)
++    clipHalfPlane(p, hps[k].a, hps[k].b, hps[k].d, (int)k);
++
++  size_t n = p.x.size();
++  if (n < 3) log_printf(ERROR, "TrackGeneratorSector: empty polygon");
++  _sides.clear(); _vx = p.x; _vy = p.y;
++  for (size_t i = 0; i < n; i++) {
++    size_t j = (i + 1) % n;
++    if (p.lab[i] < 0)
++      log_printf(ERROR, "TrackGeneratorSector: the domain is unbounded - the "
++                 "Planes with boundary types do not enclose a polygon");
++    SectorSide s;
++    s.x0 = p.x[i]; s.y0 = p.y[i]; s.x1 = p.x[j]; s.y1 = p.y[j];
++    double len = std::hypot(s.x1 - s.x0, s.y1 - s.y0);
++    s.tx = (s.x1 - s.x0)/len; s.ty = (s.y1 - s.y0)/len;
++    s.bc = hps[p.lab[i]].bc;
++    if (s.bc != REFLECTIVE && s.bc != VACUUM)
++      log_printf(ERROR, "TrackGeneratorSector supports only REFLECTIVE and "
++                 "VACUUM sides");
++    _sides.push_back(s);
++  }
++}
++
++
++/** Find the equilateral "lattice triangle" E whose track set will be clipped. */
++void TrackGeneratorSector::detectMotherTriangle() {
++
++  _reflective_mode = false;
++  for (size_t i = 0; i < _sides.size(); i++)
++    if (_sides[i].bc == REFLECTIVE) _reflective_mode = true;
++  if (!_reflective_mode) return;
++
++  if (_sides.size() == 6) {
++    /* regular hexagon (e.g. a whole hexagonal cell with reflective faces):
++       lattice triangle E = (centre, V0, V1) */
++    double l0 = std::hypot(_sides[0].x1-_sides[0].x0, _sides[0].y1-_sides[0].y0);
++    for (int i = 0; i < 6; i++) {
++      double li = std::hypot(_sides[i].x1-_sides[i].x0, _sides[i].y1-_sides[i].y0);
++      const SectorSide& a = _sides[i]; const SectorSide& b = _sides[(i+1) % 6];
++      double cr = a.tx*b.ty - a.ty*b.tx, dt = a.tx*b.tx + a.ty*b.ty;
++      if (std::fabs(li - l0) > 1e-7*l0 || std::fabs(cr - std::sqrt(3.0)/2) > 1e-7 ||
++          std::fabs(dt - 0.5) > 1e-7)
++        log_printf(ERROR, "TrackGeneratorSector: a 6-sided reflective domain "
++                   "must be a regular hexagon");
++    }
++    double cxm = 0, cym = 0;
++    for (int i = 0; i < 6; i++) { cxm += _vx[i]/6.0; cym += _vy[i]/6.0; }
++    _E[0][0] = cxm; _E[0][1] = cym;
++    _E[1][0] = _vx[0]; _E[1][1] = _vy[0];
++    _E[2][0] = _vx[1]; _E[2][1] = _vy[1];
++    _even_orbits = false;
++    _E_L = l0;
++    _E_theta = std::atan2(_E[1][1]-_E[0][1], _E[1][0]-_E[0][0]);
++    return;
++  }
++
++  if (_sides.size() != 3)
++    log_printf(ERROR, "TrackGeneratorSector: reflective sides are supported only "
++               "for a triangular sector (60 deg equilateral or 30-60-90 deg) or "
++               "a regular hexagon");
++
++  double len[3];
++  for (int i = 0; i < 3; i++)
++    len[i] = std::hypot(_sides[i].x1 - _sides[i].x0, _sides[i].y1 - _sides[i].y0);
++  double mean = (len[0] + len[1] + len[2]) / 3.0;
++
++  if (std::fabs(len[0]-mean) < 1e-7*mean && std::fabs(len[1]-mean) < 1e-7*mean &&
++      std::fabs(len[2]-mean) < 1e-7*mean) {
++    /* 60-degree sector: E = D */
++    for (int i = 0; i < 3; i++) { _E[i][0] = _vx[i]; _E[i][1] = _vy[i]; }
++    _even_orbits = false;
++  }
++  else {
++    /* 30-60-90 sector */
++    int ih = 0;
++    for (int i = 1; i < 3; i++) if (len[i] > len[ih]) ih = i;
++    double hyp = len[ih];
++    int im = (ih + 2) % 3;                 /* right-angle vertex */
++    int ia = ih, ib = (ih + 1) % 3;
++    double ls = hyp/2.0, ll = hyp*std::sqrt(3.0)/2.0;
++    double da = std::hypot(_vx[ia]-_vx[im], _vy[ia]-_vy[im]);
++    double db = std::hypot(_vx[ib]-_vx[im], _vy[ib]-_vy[im]);
++    int iV, iO;
++    if (std::fabs(da-ls) < 1e-6*hyp && std::fabs(db-ll) < 1e-6*hyp) { iV = ia; iO = ib; }
++    else if (std::fabs(db-ls) < 1e-6*hyp && std::fabs(da-ll) < 1e-6*hyp) { iV = ib; iO = ia; }
++    else
++      log_printf(ERROR, "TrackGeneratorSector: reflective triangle must be "
++                 "equilateral or 30-60-90 degrees");
++    double Vpx = 2*_vx[im] - _vx[iV], Vpy = 2*_vy[im] - _vy[iV];
++    double P[3][2] = {{_vx[iO], _vy[iO]}, {Vpx, Vpy}, {_vx[iV], _vy[iV]}};
++    double cr = (P[1][0]-P[0][0])*(P[2][1]-P[0][1]) - (P[1][1]-P[0][1])*(P[2][0]-P[0][0]);
++    if (cr < 0) { std::swap(P[1][0], P[2][0]); std::swap(P[1][1], P[2][1]); }
++    for (int i = 0; i < 3; i++) { _E[i][0] = P[i][0]; _E[i][1] = P[i][1]; }
++    _even_orbits = true;
++  }
++  _E_L = std::hypot(_E[1][0]-_E[0][0], _E[1][1]-_E[0][1]);
++  _E_theta = std::atan2(_E[1][1]-_E[0][1], _E[1][0]-_E[0][0]);
++}
++
++
++void TrackGeneratorSector::initializeTracks() {
++
++  collectPolygon();
++  detectMotherTriangle();
++
++  const int NA = _num_azim, N4 = _num_azim/4, N2 = _num_azim/2;
++  if (_num_azim % 4 != 0)
++    log_printf(ERROR, "num_azim must be a multiple of 4");
++
++  /* ---------------- 1. azimuthal angles and spacings ---------------------- */
++  std::vector<double> phi(N2), delta(N2, 0.0);
++
++  if (_reflective_mode) {
++    if (_num_azim % 12 != 0)
++      log_printf(ERROR, "For reflective hexagonal sectors num_azim must be a "
++                 "multiple of 12 (6 azimuthal angles per orbit, 12 per full "
++                 "circle); got %d", _num_azim);
++    int K = _num_azim / 12;
++    const double s0 = _azim_spacing, tol = _spacing_tol, L = _E_L;
++    const double c = std::sqrt(3.0)*L/2.0;
++    std::vector<Orbit> cands;
++    int Nm = (int)(c/(s0*(1.0 - tol))) + 3;
++    for (int n1 = 1; n1 < 2*Nm; n1++) {
++      for (int n2 = n1 + 1; n2 < 2*Nm; n2++) {
++        if (_even_orbits) { if ((n1 % 2) || (n2 % 2)) continue;
++                            if (gcd_int(n1/2, n2/2) != 1) continue; }
++        else if (gcd_int(n1, n2) != 1) continue;
++        double d = c / std::sqrt((double)n1*n1 + (double)n1*n2 + (double)n2*n2);
++        if (std::fabs(d - s0) > tol*s0) continue;
++        Orbit o; o.n1 = n1; o.n2 = n2; o.delta = d;
++        o.phi0 = std::atan2(std::sqrt(3.0)*n1, 2.0*n2 + n1);
++        cands.push_back(o);
++      }
++    }
++    if ((int)cands.size() < K)
++      log_printf(ERROR, "Only %d admissible track orbits for spacing %g (tol "
++                 "%g) but %d are needed: use a smaller num_azim, a smaller "
++                 "spacing or a larger tolerance", (int)cands.size(), s0, tol, K);
++    std::vector<bool> used(cands.size(), false);
++    std::vector<std::pair<double,double> > all;     /* (angle, delta) */
++    for (int i = 0; i < K; i++) {
++      double target = (i + 0.5)*(M_PI/6.0)/K;
++      int best = -1; double bd = 1e9;
++      for (size_t k = 0; k < cands.size(); k++) {
++        if (used[k]) continue;
++        double dd = std::fabs(cands[k].phi0 - target);
++        if (dd < bd) { bd = dd; best = (int)k; }
++      }
++      used[best] = true;
++      double p0 = cands[best].phi0, dl = cands[best].delta;
++      double loc[6] = {p0, M_PI/3 - p0, M_PI/3 + p0, 2*M_PI/3 - p0,
++                       2*M_PI/3 + p0, M_PI - p0};
++      for (int m = 0; m < 6; m++) {
++        double a = std::fmod(loc[m] + _E_theta + 4*M_PI, M_PI);
++        all.push_back(std::make_pair(a, dl));
++      }
++    }
++    std::sort(all.begin(), all.end());
++    for (int a = 0; a < N2; a++) { phi[a] = all[a].first; delta[a] = all[a].second; }
++    for (int a = 0; a < N2; a++) {
++      int ac = N2 - a - 1;
++      if (std::fabs(phi[a] - (M_PI - phi[ac])) > 1e-9 || std::fabs(delta[a]-delta[ac]) > 1e-12)
++        log_printf(ERROR, "The azimuthal angle set is not symmetric w.r.t. "
++                   "phi -> pi - phi: rotate the model so that a reflective side "
++                   "(or the altitude of the sector) is parallel to the x or y axis");
++      if (phi[a] < 1e-9 || std::fabs(phi[a] - M_PI_2) < 1e-9 || phi[a] > M_PI - 1e-9)
++        log_printf(ERROR, "An azimuthal angle is parallel to a coordinate axis; "
++                   "choose other orbits (change num_azim or spacing)");
++    }
++  }
++  else {
++    for (int a = 0; a < N4; a++) {
++      phi[a] = (a + 0.5)*2.0*M_PI/NA;
++      phi[N2 - a - 1] = M_PI - phi[a];
++    }
++  }
++
++  /* ---------------- 2. lines of every family, clipped to the domain -------- */
++  struct TI { double x0, y0, x1, y1; int sin_, sout_; };
++  std::vector<std::vector<TI> > fam(N2);
++  std::vector<std::vector<int> > kmap(N2);
++  std::vector<double> smin(N2, 0.0);
++  std::vector<int> kbase(N2, 0);
++
++  size_t ns = _sides.size();
++  double Lref = 0;
++  for (size_t i = 0; i < ns; i++)
++    Lref = std::max(Lref, std::hypot(_sides[i].x1-_sides[i].x0, _sides[i].y1-_sides[i].y0));
++
++  for (int a = 0; a < N2; a++) {
++    double ux = std::cos(phi[a]), uy = std::sin(phi[a]);
++    double nx = -uy, ny = ux;
++    double lo = 1e300, hi = -1e300;
++    if (_reflective_mode) {
++      for (int v = 0; v < 3; v++) { double s = nx*_E[v][0] + ny*_E[v][1];
++                                    lo = std::min(lo, s); hi = std::max(hi, s); }
++    } else {
++      for (size_t v = 0; v < _vx.size(); v++) { double s = nx*_vx[v] + ny*_vy[v];
++                                                lo = std::min(lo, s); hi = std::max(hi, s); }
++    }
++    int N, mmin = 0;
++    if (_reflective_mode) {
++      double w = (hi - lo)/delta[a];
++      if (std::fabs(w - std::lround(w)) > 1e-6)
++        log_printf(ERROR, "internal: lattice width is not a multiple of spacing");
++      /* lines s = lo + (m+1/2)*delta covering the width of the domain D */
++      double loD = 1e300, hiD = -1e300;
++      for (size_t v = 0; v < _vx.size(); v++) { double s = nx*_vx[v] + ny*_vy[v];
++                                                loD = std::min(loD, s); hiD = std::max(hiD, s); }
++      mmin = (int)std::ceil((loD - lo)/delta[a] - 0.5 - 1e-9);
++      int mmax = (int)std::floor((hiD - lo)/delta[a] - 0.5 + 1e-9);
++      N = mmax - mmin + 1;
++    } else {
++      N = (int)std::ceil((hi - lo)/_azim_spacing);
++      delta[a] = (hi - lo)/N;
++    }
++    smin[a] = lo; kbase[a] = mmin;
++    kmap[a].assign(N, -1);
++    for (int k = 0; k < N; k++) {
++      double s = lo + (mmin + k + 0.5)*delta[a];
++      double px = nx*s, py = ny*s;
++      double tin = -1e300, tout = 1e300; int sin_ = -1, sout_ = -1; bool empty = false;
++      for (size_t j = 0; j < ns; j++) {
++        const SectorSide& sd = _sides[j];
++        double ix = -sd.ty, iy = sd.tx;                 /* inward normal */
++        double den = ix*ux + iy*uy, num = ix*(sd.x0 - px) + iy*(sd.y0 - py);
++        if (std::fabs(den) < 1e-14) { if (num > 0) { empty = true; break; } continue; }
++        double t = num/den;
++        if (den > 0) { if (t > tin) { tin = t; sin_ = (int)j; } }
++        else         { if (t < tout) { tout = t; sout_ = (int)j; } }
++      }
++      if (empty || tin >= tout || tout - tin < 1e-10) continue;
++      TI ti; ti.x0 = px + tin*ux; ti.y0 = py + tin*uy;
++      ti.x1 = px + tout*ux; ti.y1 = py + tout*uy; ti.sin_ = sin_; ti.sout_ = sout_;
++      /* a reflective hit exactly on a corner cannot be linked */
++      for (int e = 0; e < 2; e++) {
++        double ex = e ? ti.x1 : ti.x0, ey = e ? ti.y1 : ti.y0;
++        for (size_t v = 0; v < _vx.size(); v++)
++          if (std::hypot(ex - _vx[v], ey - _vy[v]) < 1e-9*Lref) {
++            size_t sp = (v + ns - 1) % ns;
++            if (_sides[v].bc == REFLECTIVE || _sides[sp].bc == REFLECTIVE)
++              log_printf(ERROR, "A track hits a corner of the domain "
++                         "(azim %d, line %d): choose other num_azim/spacing", a, k);
++          }
++      }
++      kmap[a][k] = (int)fam[a].size();
++      fam[a].push_back(ti);
++    }
++    if (fam[a].empty())
++      log_printf(ERROR, "No tracks for azimuthal index %d", a);
++  }
++
++  /* ---------------- 3. allocate Track objects ------------------------------ */
++  _tracks_2D        = new Track*[N2];
++  _num_x            = new int[N2];
++  _num_y            = new int[N2];
++  _tracks_per_azim  = new long[N2];
++  _num_2D_tracks    = 0;
++  std::vector<long> offset(N2 + 1, 0);
++  for (int a = 0; a < N2; a++) {
++    int n = (int)fam[a].size();
++    _num_x[a] = n; _num_y[a] = 0; _tracks_per_azim[a] = n;
++    _tracks_2D[a] = new Track[n];
++    _num_2D_tracks += n;
++    offset[a + 1] = offset[a] + n;
++  }
++
++  for (int a = 0; a < N4; a++) {
++    _quadrature->setPhi(phi[a], a);
++    _quadrature->setAzimSpacing(delta[a], a);
++  }
++
++  /* ---------------- 4. set Track data and connect by reflection ------------ */
++  double maxerr = 0.0; long nlinks = 0;
++  for (int a = 0; a < N2; a++) {
++    for (size_t i = 0; i < fam[a].size(); i++) {
++      Track* tr = &_tracks_2D[a][i];
++      const TI& ti = fam[a][i];
++      tr->setPhi(phi[a]); tr->setAzimIndex(a); tr->setXYIndex((int)i);
++      tr->getStart()->setCoords(ti.x0, ti.y0);
++      tr->getEnd()->setCoords(ti.x1, ti.y1);
++
++      for (int e = 0; e < 2; e++) {                /* e=0: forward end, e=1: backward end */
++        int side = e ? ti.sin_ : ti.sout_;
++        const SectorSide& sd = _sides[side];
++        double px = e ? ti.x0 : ti.x1, py = e ? ti.y0 : ti.y1;
++        if (e == 0) { tr->setBCFwd(sd.bc); tr->setSurfaceOut(side); }
++        else        { tr->setBCBwd(sd.bc); tr->setSurfaceIn(side); }
++        if (sd.bc != REFLECTIVE) continue;
++
++        double dx = (e ? -1.0 : 1.0)*std::cos(phi[a]);
++        double dy = (e ? -1.0 : 1.0)*std::sin(phi[a]);
++        double dot = dx*sd.tx + dy*sd.ty;
++        double rx = 2*dot*sd.tx - dx, ry = 2*dot*sd.ty - dy;     /* reflected direction */
++        bool partner_fwd = ry > 0;
++        double pa = std::fmod(std::atan2(ry, rx) + 2*M_PI, M_PI);
++        int ap = -1;
++        for (int q = 0; q < N2; q++) {
++          double dd = std::fabs(phi[q] - pa);
++          if (dd < 1e-8) { ap = q; break; }
++        }
++        if (ap < 0)
++          log_printf(ERROR, "No azimuthal angle %.10f deg to receive the "
++                     "reflection of angle %.10f deg", pa*180/M_PI, phi[a]*180/M_PI);
++
++        double nx = -std::sin(phi[ap]), ny = std::cos(phi[ap]);
++        double kf = (nx*px + ny*py - smin[ap])/delta[ap] - 0.5;
++        long k = std::lround(kf) - kbase[ap];
++        if (std::fabs(kf - std::lround(kf)) > 1e-6 || k < 0 || k >= (long)kmap[ap].size() || kmap[ap][k] < 0)
++          log_printf(ERROR, "Reflection closure violated: no track of azimuth %d "
++                     "passes through the end point (%.8f, %.8f) of track %d/%d "
++                     "(offset %.3e spacings)", ap, px, py, a, (int)i, kf - std::lround(kf));
++        int idx = kmap[ap][k];
++        const TI& pt = fam[ap][idx];
++        double ex = partner_fwd ? pt.x0 : pt.x1, ey = partner_fwd ? pt.y0 : pt.y1;
++        double err = std::hypot(ex - px, ey - py);
++        maxerr = std::max(maxerr, err); nlinks++;
++        if (err > 1e-7*Lref)
++          log_printf(ERROR, "Partner track end point mismatch %.3e", err);
++        long uid = offset[ap] + idx;
++        if (e == 0) { tr->setTrackNextFwd(uid); tr->setTrackReflFwd(uid);
++                      tr->setTrackPrdcFwd(uid); tr->setNextFwdFwd(partner_fwd); }
++        else        { tr->setTrackNextBwd(uid); tr->setTrackReflBwd(uid);
++                      tr->setTrackPrdcBwd(uid); tr->setNextBwdFwd(partner_fwd); }
++      }
++    }
++  }
++  log_printf(NORMAL, "TrackGeneratorSector: %ld 2D tracks, %ld reflective links, "
++             "max link mismatch %.2e cm", (long)_num_2D_tracks, nlinks, maxerr);
++
++  _contains_2D_tracks = true;
++  initializeTracksArray();
++}
+diff --git a/src/TrackGeneratorSector.h b/src/TrackGeneratorSector.h
+new file mode 100644
+index 0000000..9cd665a
+--- /dev/null
++++ b/src/TrackGeneratorSector.h
+@@ -0,0 +1,57 @@
++/**
++ * @file TrackGeneratorSector.h
++ * @brief Cyclic 2D track laydown for convex polygonal domains bounded by
++ *        arbitrarily oriented Planes (hexagonal-core sectors of 60 and 30 deg).
++ *
++ * The domain is read from the root Universe: every Plane/XPlane/YPlane that has
++ * a boundary type != BOUNDARY_NONE contributes one half-plane; their
++ * intersection must be a bounded convex polygon.  Per-side boundary conditions
++ * are REFLECTIVE or VACUUM.
++ *
++ * Supported reflective sectors (all of them are kaleidoscope cells of the
++ * hexagonal D6 symmetry group):
++ *   - equilateral triangle  (60 deg wedge of a hexagon, vertices at 0/60 deg)
++ *   - 30-60-90 triangle     (30 deg wedge, D6 fundamental domain)
++ *   - regular hexagon       (a whole hexagonal cell, all faces may be reflective)
++ * If no side is reflective, any convex polygon is allowed (uniform angles).
++ */
++#ifndef TRACKGENERATORSECTOR_H_
++#define TRACKGENERATORSECTOR_H_
++
++#include "TrackGenerator.h"
++#include <vector>
++
++class TrackGeneratorSector : public TrackGenerator {
++
++protected:
++
++  /** One side of the polygonal domain (counter-clockwise order) */
++  struct SectorSide {
++    double x0, y0, x1, y1;   /* end points */
++    double tx, ty;           /* unit tangent */
++    boundaryType bc;
++  };
++
++  std::vector<SectorSide> _sides;
++  std::vector<double> _vx, _vy;      /* polygon vertices (CCW) */
++
++  /* mother equilateral triangle (lattice of the track set), reflective mode */
++  bool _reflective_mode;
++  double _E[3][2];
++  double _E_L, _E_theta;
++  bool _even_orbits;
++
++  double _spacing_tol;               /* allowed relative deviation of spacing */
++
++  void collectPolygon();
++  void detectMotherTriangle();
++  void initializeTracks();
++
++public:
++  TrackGeneratorSector(Geometry* geometry, int num_azim, double azim_spacing);
++  virtual ~TrackGeneratorSector() {}
++
++  void setSpacingTolerance(double tol) { _spacing_tol = tol; }
++};
++
++#endif /* TRACKGENERATORSECTOR_H_ */
+diff --git a/src/Universe.cpp b/src/Universe.cpp
+index 72e0e1c..6e4efc7 100644
+--- a/src/Universe.cpp
++++ b/src/Universe.cpp
+@@ -1,7 +1,202 @@
+ #include "Universe.h"
++#include "HexagonalBoundary.h"
++#include "Region.h"
++#include <algorithm>
++#include <cmath>
+ #include <set>
+ 
+ 
++namespace {
++
++/* Collect the lateral halfspaces of a single enclosing cell. */
++bool collectPlanarFaces(Region* region, std::vector<PlanarPolygonBoundary::Face>& faces) {
++  if (region == NULL)
++    return false;
++
++  if (region->getRegionType() == INTERSECTION) {
++    for (Region* node : region->getNodes()) {
++      if (!collectPlanarFaces(node, faces))
++        return false;
++    }
++    return true;
++  }
++
++  if (region->getRegionType() != HALFSPACE)
++    return false;
++
++  Halfspace* halfspace = static_cast<Halfspace*>(region);
++  const surfaceType type = halfspace->getSurface()->getSurfaceType();
++  if (type == ZPLANE)
++    return true;
++  if (type != PLANE && type != XPLANE && type != YPLANE)
++    return false;
++
++  Plane* plane = static_cast<Plane*>(halfspace->getSurface());
++  double norm = std::hypot(plane->getA(), plane->getB());
++  if (plane->getC() != 0.0 || !(norm > 0.0) || faces.size() == 6)
++    return false;
++
++  double outward = -halfspace->getHalfspace();
++  faces.push_back({outward * (plane->getA() / norm),
++                   outward * (plane->getB() / norm),
++                  -outward * (plane->getD() / norm), plane->getBoundaryType()});
++  return true;
++}
++
++Point intersectFaces(const PlanarPolygonBoundary::Face& first,
++                     const PlanarPolygonBoundary::Face& second,
++                     double first_offset, double second_offset) {
++  double det = first.nx * second.ny - first.ny * second.nx;
++  Point point;
++  point.setCoords((first_offset * second.ny - second_offset * first.ny) / det,
++                  (first.nx * second_offset - second.nx * first_offset) / det);
++  return point;
++}
++
++/* Order the outward normals counterclockwise so face i runs from vertex i
++ * to vertex i+1 when viewed from +Z. */
++void sortPlanarFaces(std::vector<PlanarPolygonBoundary::Face>& faces) {
++  std::sort(faces.begin(), faces.end(),
++            [](const PlanarPolygonBoundary::Face& a,
++               const PlanarPolygonBoundary::Face& b) {
++    return std::atan2(a.ny, a.nx) < std::atan2(b.ny, b.nx);
++  });
++}
++
++
++/* Extract a bounded triangle from its three lateral halfspaces. */
++bool getTriangularBoundary(const Universe& universe, PlanarPolygonBoundary& triangle) {
++  if (universe.getNumCells() != 1)
++    return false;
++  auto cells = universe.getCells();
++  std::vector<PlanarPolygonBoundary::Face> faces;
++  if (!collectPlanarFaces(cells.begin()->second->getRegion(), faces) ||
++      faces.size() != 3)
++    return false;
++
++  sortPlanarFaces(faces);
++  Point vertices[3];
++  for (int i = 0; i < 3; ++i) {
++    const auto& a = faces[(i + 2) % 3];
++    const auto& b = faces[i];
++    if (b.boundary == BOUNDARY_NONE || a.nx * b.ny - a.ny * b.nx < 1.e-12)
++      return false;
++    vertices[i] = intersectFaces(a, b, a.offset, b.offset);
++    const auto& opposite = faces[(i + 1) % 3];
++    double projection = opposite.nx * vertices[i].getX() + opposite.ny * vertices[i].getY();
++    double tolerance = 1.e-10 * std::max(1.0, std::abs(opposite.offset));
++    if (projection > opposite.offset + tolerance)
++      return false;
++  }
++
++  double x1 = vertices[1].getX() - vertices[0].getX();
++  double y1 = vertices[1].getY() - vertices[0].getY();
++  double x2 = vertices[2].getX() - vertices[0].getX();
++  double y2 = vertices[2].getY() - vertices[0].getY();
++  if (x1 * y2 - y1 * x2 < 1.e-20)
++    return false;
++
++  triangle.num_faces = 3;
++  triangle.side_length = std::hypot(x1, y1);
++  triangle.origin = vertices[0];
++  for (int i = 0; i < 3; ++i) {
++    triangle.faces[i] = faces[i];
++    triangle.vertices[i].setCoords(vertices[i].getX() - triangle.origin.getX(),
++                                   vertices[i].getY() - triangle.origin.getY());
++  }
++  return true;
++}
++
++} // namespace
++
++
++bool getHexagonalBoundary(const Universe& universe, PlanarPolygonBoundary& hex) {
++  if (universe.getNumCells() != 1)
++    return false;
++
++  auto cells = universe.getCells();
++  std::vector<PlanarPolygonBoundary::Face> faces;
++  if (!collectPlanarFaces(cells.begin()->second->getRegion(), faces) || faces.size() != 6)
++    return false;
++
++  sortPlanarFaces(faces);
++
++  const double sin_sixty = std::sqrt(3.0) / 2.0;
++  const double tolerance = 1.e-10;
++  for (int i = 0; i < 6; ++i) {
++    const auto& a = faces[i];
++    const auto& b = faces[(i + 1) % 6];
++    if (std::abs(a.nx * b.ny - a.ny * b.nx - sin_sixty) > tolerance ||
++        std::abs(a.nx * b.nx + a.ny * b.ny - 0.5) > tolerance)
++      return false;
++  }
++
++  double apothem = 0.5 * faces[0].offset + 0.5 * faces[3].offset;
++  if (!(apothem > 0.0))
++    return false;
++
++  hex.num_faces = 6;
++  hex.side_length = 2.0 * apothem / std::sqrt(3.0);
++  hex.origin = intersectFaces(faces[0], faces[1],
++                              0.5 * faces[0].offset - 0.5 * faces[3].offset,
++                              0.5 * faces[1].offset - 0.5 * faces[4].offset);
++  double offsets[6];
++  for (int i = 0; i < 6; ++i) {
++    const auto& face = faces[i];
++    offsets[i] = face.offset - face.nx * hex.origin.getX()
++                             - face.ny * hex.origin.getY();
++    if (std::abs(offsets[i] - apothem) > tolerance * apothem)
++      return false;
++    hex.faces[i] = face;
++  }
++
++  for (int i = 0; i < 6; ++i) {
++    int previous = (i + 5) % 6;
++    hex.vertices[i] = intersectFaces(faces[previous], faces[i],
++                                     offsets[previous], offsets[i]);
++  }
++  return true;
++}
++
++
++bool getEquilateralBoundary(const Universe& universe, PlanarPolygonBoundary& triangle) {
++  if (!getTriangularBoundary(universe, triangle))
++    return false;
++  for (int i = 1; i < 3; ++i) {
++    double length = triangle.vertices[i].distanceToPoint(&triangle.vertices[(i + 1) % 3]);
++    if (std::abs(length - triangle.side_length) > 1.e-10 * triangle.side_length)
++      return false;
++  }
++  return true;
++}
++
++
++boundaryType PlanarPolygonBoundary::axisBoundary(int axis, bool maximum,
++                                            double& extent) const {
++  auto coordinate = [axis](const Point& point) {
++    return axis == 0 ? point.getX() : point.getY();
++  };
++  int extreme = 0;
++  for (int i = 1; i < num_faces; ++i) {
++    if (maximum ? coordinate(vertices[i]) > coordinate(vertices[extreme])
++                : coordinate(vertices[i]) < coordinate(vertices[extreme]))
++      extreme = i;
++  }
++
++  double relative = coordinate(vertices[extreme]);
++  extent = relative + coordinate(origin);
++  int previous = (extreme + num_faces - 1) % num_faces;
++  int next = (extreme + 1) % num_faces;
++  if (std::abs(coordinate(vertices[next]) - relative) <= 1.e-10 * side_length)
++    return faces[extreme].boundary;
++  if (std::abs(coordinate(vertices[previous]) - relative) <= 1.e-10 * side_length)
++    return faces[previous].boundary;
++  if (faces[previous].boundary == faces[extreme].boundary)
++    return faces[extreme].boundary;
++  return BOUNDARY_NONE;
++}
++
++
+ int Universe::_n = 0;
+ 
+ static int auto_id = DEFAULT_INIT_ID;
+@@ -935,6 +1130,16 @@ void Universe::calculateBoundaries() {
+ 
+   _max_y = max_y;
+ 
++  /* The vertices of a triangular or hexagonal boundary provide finite bounds
++   * even when its inclined faces have no individual axis-aligned bounds. */
++  PlanarPolygonBoundary polygon;
++  if (getHexagonalBoundary(*this, polygon) || getTriangularBoundary(*this, polygon)) {
++    _min_x_bound = polygon.axisBoundary(0, false, _min_x);
++    _max_x_bound = polygon.axisBoundary(0, true, _max_x);
++    _min_y_bound = polygon.axisBoundary(1, false, _min_y);
++    _max_y_bound = polygon.axisBoundary(1, true, _max_y);
++  }
++
+   /* Calculate the minimum reachable z-coordinate in the geometry and store it
+    * in _min_z */
+   double min_z = std::numeric_limits<double>::infinity();
+@@ -2417,3 +2622,176 @@ void Lattice::printLatticeSizes() {
+     printf("i=%d, %f; ",i, _accumulate_z[i]);
+   printf("\n");
+ }
++
++HexLattice::HexLattice(double pitch, int orientation, int id, const char* name)
++    : Lattice(id, name), _pitch(pitch), _orientation(orientation) {
++  if (!isFiniteHexParameter(pitch) || pitch <= 0.0 || pitch >= FLT_INFINITY)
++    log_printf(ERROR, "HexLattice pitch must be positive and finite");
++  if (orientation != 0 && orientation != 30)
++    log_printf(ERROR, "HexLattice orientation must be 0 or 30 degrees");
++  _type = HEX_LATTICE;
++  _normals = hexFaceNormals(orientation);
++}
++
++
++void HexLattice::setUniverse(int q, int r, Universe* universe) {
++  if (universe == NULL || universe == this)
++    log_printf(ERROR, "HexLattice tiles require a distinct Universe fill");
++  _tiles[{q, r}] = universe;
++}
++
++
++Universe* HexLattice::getUniverse(int q, int r, int z) const {
++  if (z != 0)
++    return NULL;
++  auto tile = _tiles.find({q, r});
++  return tile == _tiles.end() ? NULL : tile->second;
++}
++
++
++std::map<int, Universe*> HexLattice::getUniqueUniverses() {
++  std::map<int, Universe*> result;
++  for (const auto& tile : _tiles)
++    result[tile.second->getId()] = tile.second;
++  return result;
++}
++
++
++std::map<int, double> HexLattice::getUniqueRadius(std::map<int, Universe*> universes) {
++  std::map<int, double> radii;
++  for (const auto& universe : universes)
++    radii[universe.first] = _pitch / std::sqrt(3.0);
++  return radii;
++}
++
++
++Point HexLattice::getCellCenter(int q, int r) {
++  const Point* origin = getOffset();
++  Point center;
++  center.setCoords(origin->getX() + _pitch * (q * _normals[0][0] + r * _normals[1][0]),
++                   origin->getY() + _pitch * (q * _normals[0][1] + r * _normals[1][1]),
++                   origin->getZ());
++  return center;
++}
++
++
++/* Round fractional axial coordinates on the plane q + r + s = 0. */
++bool HexLattice::locate(Point* point, int& q, int& r) {
++  const Point* origin = getOffset();
++  double x = (point->getX() - origin->getX()) / _pitch;
++  double y = (point->getY() - origin->getY()) / _pitch;
++  double sin_sixty = std::sqrt(3.0) / 2.0;
++  double fq = (x * _normals[1][1] - y * _normals[1][0]) / sin_sixty;
++  double fr = (y * _normals[0][0] - x * _normals[0][1]) / sin_sixty;
++  double fs = -fq - fr;
++  if (!isFiniteHexParameter(fq) || !isFiniteHexParameter(fr) ||
++      !isFiniteHexParameter(fs))
++    return false;
++
++  double rq = std::round(fq), rr = std::round(fr), rs = std::round(fs);
++  double dq = std::abs(rq - fq), dr = std::abs(rr - fr), ds = std::abs(rs - fs);
++  if (dq > dr && dq > ds)
++    rq = -rr - rs;
++  else if (dr > ds)
++    rr = -rq - rs;
++
++  if (rq < std::numeric_limits<int>::min() || rq > std::numeric_limits<int>::max() ||
++      rr < std::numeric_limits<int>::min() || rr > std::numeric_limits<int>::max())
++    return false;
++  q = static_cast<int>(rq);
++  r = static_cast<int>(rr);
++  return true;
++}
++
++
++std::vector<int> HexLattice::getIndices(Point* point) {
++  int q, r;
++  if (locate(point, q, r) && getUniverse(q, r) != NULL)
++    return {q, r};
++  return {};
++}
++
++
++double HexLattice::axisBound(int axis, bool maximum) {
++  double bound = std::numeric_limits<double>::infinity();
++  if (maximum)
++    bound = -bound;
++  for (const auto& tile : _tiles) {
++    Point center = getCellCenter(tile.first.first, tile.first.second);
++    double position = axis == 0 ? center.getX() : center.getY();
++    bound = maximum ? std::max(bound, position) : std::min(bound, position);
++  }
++  double half_width = (axis == 0) == (_orientation == 0)
++      ? _pitch / 2.0 : _pitch / std::sqrt(3.0);
++  return maximum ? bound + half_width : bound - half_width;
++}
++
++
++double HexLattice::getMinX() { return axisBound(0, false); }
++double HexLattice::getMaxX() { return axisBound(0, true); }
++double HexLattice::getMinY() { return axisBound(1, false); }
++double HexLattice::getMaxY() { return axisBound(1, true); }
++double HexLattice::getMinZ() { return -std::numeric_limits<double>::infinity(); }
++double HexLattice::getMaxZ() { return std::numeric_limits<double>::infinity(); }
++
++
++bool HexLattice::containsPoint(Point* point) {
++  int q, r;
++  return locate(point, q, r) && getUniverse(q, r) != NULL;
++}
++
++
++Cell* HexLattice::findCell(LocalCoords* coords) {
++  int q, r;
++  if (!locate(coords->getPoint(), q, r))
++    return NULL;
++  Universe* fill = getUniverse(q, r);
++  if (fill == NULL)
++    return NULL;
++
++  Point center = getCellCenter(q, r);
++  LocalCoords* next = coords->getNextCreate(coords->getX() - center.getX(),
++                                           coords->getY() - center.getY(),
++                                           coords->getZ() - center.getZ());
++  next->setUniverse(fill);
++  coords->setType(LAT);
++  coords->setLattice(this);
++  coords->setLatticeX(q);
++  coords->setLatticeY(r);
++  coords->setLatticeZ(0);
++  return fill->findCell(next);
++}
++
++
++double HexLattice::minSurfaceDist(Point* point, double azim, double polar) {
++  double distance = std::numeric_limits<double>::infinity();
++  int q, r;
++  if (!locate(point, q, r) || getUniverse(q, r) == NULL)
++    return distance;
++
++  Point center = getCellCenter(q, r);
++  double x = point->getX() - center.getX();
++  double y = point->getY() - center.getY();
++  double dx = std::sin(polar) * std::cos(azim);
++  double dy = std::sin(polar) * std::sin(azim);
++  for (const auto& normal : _normals) {
++    double outward = normal[0] * dx + normal[1] * dy;
++    if (outward > FLT_EPSILON) {
++      double gap = _pitch / 2.0 - normal[0] * x - normal[1] * y;
++      distance = std::min(distance, std::max(0.0, gap / outward));
++    }
++  }
++  return distance;
++}
++
++
++std::string HexLattice::toString() {
++  std::stringstream result;
++  result << "HexLattice ID = " << _id << ", name = " << _name
++         << ", pitch = " << _pitch << ", orientation = " << _orientation
++         << ", offset = " << getOffset()->toString();
++  for (const auto& tile : _tiles)
++    result << ", (" << tile.first.first << ", " << tile.first.second << ") = "
++           << tile.second->getId();
++  return result.str();
++}
+diff --git a/src/Universe.h b/src/Universe.h
+index 27956ef..ea4ede9 100644
+--- a/src/Universe.h
++++ b/src/Universe.h
+@@ -15,6 +15,7 @@
+ #include "constants.h"
+ #include "LocalCoords.h"
+ #include "boundary_type.h"
++#include <array>
+ #include <limits>
+ #include <map>
+ #include <vector>
+@@ -43,7 +44,10 @@ enum universeType{
+   SIMPLE,
+ 
+   /** A collection of Universes in a rectangular Lattice */
+-  LATTICE
++  LATTICE,
++
++  /** A collection of Universes in a two-dimensional hexagonal lattice */
++  HEX_LATTICE
+ };
+ 
+ 
+@@ -124,9 +128,9 @@ public:
+ 
+   Cell* getCell(int cell_id);
+   std::map<int, Cell*> getCells() const;
+-  std::map<int, Cell*> getAllCells();
++  virtual std::map<int, Cell*> getAllCells();
+   std::map<int, Material*> getAllMaterials();
+-  std::map<int, Universe*> getAllUniverses();
++  virtual std::map<int, Universe*> getAllUniverses();
+   bool isFissionable();
+ 
+   void resetBoundaries();
+@@ -136,11 +140,11 @@ public:
+   void addCell(Cell* cell);
+   void removeCell(Cell* cell);
+ 
+-  bool containsPoint(Point* point);
+-  Cell* findCell(LocalCoords* coords);
++  virtual bool containsPoint(Point* point);
++  virtual Cell* findCell(LocalCoords* coords);
+   void setFissionability(bool fissionable);
+-  void subdivideCells(double max_radius=INFINITY);
+-  void buildNeighbors();
++  virtual void subdivideCells(double max_radius=INFINITY);
++  virtual void buildNeighbors();
+ 
+   virtual std::string toString();
+   void printString();
+@@ -220,20 +224,20 @@ public:
+   const std::vector<double>& getAccumulateX() const;
+   const std::vector<double>& getAccumulateY() const;
+   const std::vector<double>& getAccumulateZ() const;
+-  double getMinX();
+-  double getMaxX();
+-  double getMinY();
+-  double getMaxY();
+-  double getMinZ();
+-  double getMaxZ();
+-
+-  Universe* getUniverse(int lat_x, int lat_y, int lat_z=0) const;
++  virtual double getMinX();
++  virtual double getMaxX();
++  virtual double getMinY();
++  virtual double getMaxY();
++  virtual double getMinZ();
++  virtual double getMaxZ();
++
++  virtual Universe* getUniverse(int lat_x, int lat_y, int lat_z=0) const;
+   std::vector< std::vector< std::vector< std::pair<int, Universe*> > > >*
+       getUniverses();
+-  std::map<int, Universe*> getUniqueUniverses();
+-  std::map<int, double> getUniqueRadius(std::map<int, Universe*> unique_universes);
+-  std::map<int, Cell*> getAllCells();
+-  std::map<int, Universe*> getAllUniverses();
++  virtual std::map<int, Universe*> getUniqueUniverses();
++  virtual std::map<int, double> getUniqueRadius(std::map<int, Universe*> unique_universes);
++  std::map<int, Cell*> getAllCells() override;
++  std::map<int, Universe*> getAllUniverses() override;
+ 
+   void setNumX(int num_x);
+   void setNumY(int num_y);
+@@ -250,12 +254,12 @@ public:
+   void setUniverses(int num_z, int num_y, int num_x, Universe** universes);
+   void updateUniverse(int lat_x, int lat_y, int lat_z, Universe* universe);
+   void removeUniverse(Universe* universe);
+-  void subdivideCells(double max_radius=INFINITY);
+-  void buildNeighbors();
++  void subdivideCells(double max_radius=INFINITY) override;
++  void buildNeighbors() override;
+ 
+-  bool containsPoint(Point* point);
+-  Cell* findCell(LocalCoords* coords);
+-  double minSurfaceDist(Point* point, double azim, double polar=M_PI/2.0);
++  bool containsPoint(Point* point) override;
++  Cell* findCell(LocalCoords* coords) override;
++  virtual double minSurfaceDist(Point* point, double azim, double polar=M_PI/2.0);
+ 
+   int getLatX(Point* point);
+   int getLatY(Point* point);
+@@ -278,6 +282,40 @@ public:
+ 
+ };
+ 
++/** An axially infinite lattice of regular hexagonal cells with axial indices. */
++class HexLattice : public Lattice {
++
++private:
++  double _pitch;
++  int _orientation;
++  std::array<std::array<double, 2>, 6> _normals;
++  std::map<std::pair<int, int>, Universe*> _tiles;
++
++  bool locate(Point* point, int& q, int& r);
++  double axisBound(int axis, bool maximum);
++  std::map<int, double> getUniqueRadius(std::map<int, Universe*> universes) override;
++
++public:
++  HexLattice(double pitch, int orientation=0, int id=-1, const char* name="");
++
++  void setUniverse(int q, int r, Universe* universe);
++  Universe* getUniverse(int q, int r, int z=0) const override;
++  std::map<int, Universe*> getUniqueUniverses() override;
++  Point getCellCenter(int q, int r);
++  std::vector<int> getIndices(Point* point);
++
++  double getMinX() override;
++  double getMaxX() override;
++  double getMinY() override;
++  double getMaxY() override;
++  double getMinZ() override;
++  double getMaxZ() override;
++  bool containsPoint(Point* point) override;
++  Cell* findCell(LocalCoords* coords) override;
++  double minSurfaceDist(Point* point, double azim, double polar=M_PI/2.0) override;
++  std::string toString() override;
++};
++
+ /**
+  * @brief A helper struct for the Universe::findCell() method.
+  * @details This is used to insert a Universe's Cells to the back of a vector
