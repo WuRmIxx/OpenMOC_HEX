@@ -11,11 +11,28 @@ git clone https://github.com/WuRmIxx/OpenMOC_HEX.git
 git clone https://github.com/mit-crpg/OpenMOC.git
 cd OpenMOC
 git switch -c hexagonal-boundaries c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f
-git apply --check ../OpenMOC_HEX/openmoc-hexagonal-boundaries.patch
-git apply ../OpenMOC_HEX/openmoc-hexagonal-boundaries.patch
+git apply --check ../OpenMOC_HEX/openmoc-hexagonal-boundaries.patch &&
+  git apply ../OpenMOC_HEX/openmoc-hexagonal-boundaries.patch
 git diff --stat
 git status --short
 ```
+
+Если Git сообщает, что ветка `hexagonal-boundaries` уже существует, выполните из каталога `OpenMOC` следующий блок. Он использует существующую ветку и проверяет, применён ли патч.
+
+```bash
+git switch hexagonal-boundaries && (
+  patch=../OpenMOC_HEX/openmoc-hexagonal-boundaries.patch
+  if git apply --reverse --check "$patch" 2>/dev/null; then
+    echo 'Патч уже применён.'
+  elif git apply --check "$patch"; then
+    git apply "$patch"
+  else
+    exit 1
+  fi
+)
+```
+
+Если обе проверки завершаются ошибкой, посмотрите `git status --short` и `git log -1 --oneline`. Рабочая копия может содержать свои правки или быть основана на другом коммите. Сохраните свои изменения перед повторной попыткой.
 
 `git diff --stat` покажет изменения в существующих файлах, а `git status --short` также покажет три новых файла. Для ручного переноса скопируйте все 14 файлов по путям из таблицы, сохранив структуру каталогов.
 
