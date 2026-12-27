@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="340" viewBox="0 0 920 340" role="img" aria-labelledby="title desc">
+  <title id="title">Поддерживаемые внешние границы OpenMOC_HEX</title>
+  <desc id="desc">Слева правильный шестиугольник, справа равносторонний треугольник. Схематическое изображение, не в масштабе.</desc>
+  <rect x="1" y="1" width="918" height="338" rx="20" fill="#f3f6fa" stroke="#d4dfe8" stroke-width="2"/>
+  <rect x="24" y="24" width="424" height="292" rx="16" fill="#fff" stroke="#d4dfe8"/>
+  <rect x="472" y="24" width="424" height="292" rx="16" fill="#fff" stroke="#d4dfe8"/>
+  <g font-family="system-ui, sans-serif" fill="#172b3a" text-anchor="middle">
+    <text x="236" y="60" font-size="21" font-weight="650">Шестиугольник</text>
+    <text x="684" y="60" font-size="21" font-weight="650">Сектор 60°</text>
+    <polygon points="326,176 281,253.94 191,253.94 146,176 191,98.06 281,98.06" fill="#d9eae8" stroke="#216a67" stroke-width="4" stroke-linejoin="round"/>
+    <polygon points="684,92 590.47,254 777.53,254" fill="#d9eae8" stroke="#216a67" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M606.63 226.01 A32 32 0 0 1 622.47 254" fill="none" stroke="#216a67" stroke-width="2.5"/>
+    <text x="631" y="239" font-size="16" fill="#216a67">60°</text>
+    <text x="236" y="290" font-size="16" fill="#526777">Правильная внешняя граница</text>
+    <text x="684" y="290" font-size="16" fill="#526777">Равносторонний треугольник</text>
+  </g>
+</svg>
