@@ -1,6 +1,6 @@
 # OpenMOC с гексагональной геометрией и сектором 60°
 
-Комплект содержит 14 изменённых и новых файлов OpenMOC, единый патч и карту правок. Патч рассчитан на [mit-crpg/OpenMOC, коммит `c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f`](https://github.com/mit-crpg/OpenMOC/commit/c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f). Тесты, демонстрационные задачи и результаты расчётов в комплект не входят. Исходная лицензия OpenMOC находится в файле [LICENSE](LICENSE).
+Комплект содержит 10 изменённых и новых файлов OpenMOC, единый патч и карту правок. Патч рассчитан на [mit-crpg/OpenMOC, коммит `c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f`](https://github.com/mit-crpg/OpenMOC/commit/c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f). Тесты, демонстрационные задачи и результаты расчётов в комплект не входят. Исходная лицензия OpenMOC находится в файле [LICENSE](LICENSE).
 
 ## Как применить изменения
 
@@ -45,7 +45,9 @@ git worktree add --detach ../OpenMOC-hex-clean c9ac4e1ecc9c13bacb44fd470f7fce8c9
 
 Если базового коммита нет в локальной истории, загрузите его командой `git fetch https://github.com/mit-crpg/OpenMOC.git c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f` и повторите блок. Исходная рабочая копия остаётся доступна в каталоге `OpenMOC`.
 
-`git diff --stat` покажет изменения в существующих файлах, а `git status --short` также покажет три новых файла. Для ручного переноса скопируйте все 14 файлов по путям из таблицы, сохранив структуру каталогов.
+`git diff --stat` покажет изменения в существующих файлах, а `git status --short` также покажет один новый файл. Для ручного переноса скопируйте все 10 файлов по путям из таблицы, сохранив структуру каталогов.
+
+При обновлении с предыдущего комплекта создайте чистое рабочее дерево на базовом коммите и заново примените патч. Оригинальные `config.py` и `openmoc/swig/openmoc.i` из базового OpenMOC остаются необходимыми для сборки; копировать их из этого комплекта больше не нужно.
 
 ## Сборка и запуск с Python 3.7
 
@@ -88,7 +90,7 @@ for module in (openmoc, _openmoc):
     if build not in path.parents:
         sys.exit(f"Загружена другая сборка {module.__name__}. Ожидался каталог {build}")
 
-from openmoc import Hex, HexLattice, TrackGenerator, TrackGeneratorSector
+from openmoc import Hex, HexLattice, TrackGenerator
 print("Интерфейс OpenMOC HEX доступен.")
 PY
 ```
@@ -115,16 +117,12 @@ conda activate openmoc
 
 `Hex` задаёт правильную гексагональную призму. `HexLattice` размещает вселенные в целочисленных координатах `(q, r)`. Заполните все плитки, пересекающие границу объёмлющей ячейки. Граничные условия задаются на объёмлющей ячейке. Для `HexLattice` код выдаёт явную ошибку при 3D-трассировке и записи файла перезапуска геометрии.
 
-Экспериментальный класс `TrackGeneratorSector` включён вместе с его настройками сборки и SWIG. Обычный `TrackGenerator` поддерживает равносторонний сектор через общую ветку построения треков для треугольника и шестигранника.
-
 ## Файлы и строки
 
 Номера относятся к файлам после применения патча. Для одной операции удаления указан номер строки в базовой версии. Ссылки открывают соответствующие фрагменты.
 
 | Файл | Строки | Содержание правки |
 | --- | --- | --- |
-| `config.py` | [136](config.py#L136) | Подключение `TrackGeneratorSector.cpp` к сборке. |
-| `openmoc/swig/openmoc.i` | [43](openmoc/swig/openmoc.i#L43), [177](openmoc/swig/openmoc.i#L177) | Подключение заголовка экспериментального генератора к C++-обёртке и интерфейсу Python. |
 | `openmoc/swig/thisown.i` | [178–190](openmoc/swig/thisown.i#L178-L190) | Удержание объекта `Universe`, переданного в `HexLattice.setUniverse`, после освобождения его Python-обёртки. |
 | `src/Geometry.cpp` | [1873–1874](src/Geometry.cpp#L1873-L1874), [1876](src/Geometry.cpp#L1876), [1891–1900](src/Geometry.cpp#L1891-L1900), [3525–3533](src/Geometry.cpp#L3525-L3533), [3709–3714](src/Geometry.cpp#L3709-L3714), [3790 в базовой версии](https://github.com/mit-crpg/OpenMOC/blob/c9ac4e1ecc9c13bacb44fd470f7fce8c9355606f/src/Geometry.cpp#L3790) | Знак в ключах плоских областей источника (FSR), обход `HexLattice` при сборе высот по Z и проверка поддержки формата перезапуска с переносом объявления карты вселенных. |
 | `src/HexagonalBoundary.h` | [1–54](src/HexagonalBoundary.h#L1-L54), новый файл | Внутренние структуры граней, вершин и параметров внешней границы. |
@@ -133,7 +131,5 @@ conda activate openmoc
 | `src/TrackGenerator.cpp` | [2–3](src/TrackGenerator.cpp#L2-L3), [5](src/TrackGenerator.cpp#L5), [7–26](src/TrackGenerator.cpp#L7-L26), [975–997](src/TrackGenerator.cpp#L975-L997), [1126–1333](src/TrackGenerator.cpp#L1126-L1333) | Распознавание внешней границы, выбор согласованных азимутов и шага, построение треков и связывание отражённых концов. |
 | `src/TrackGenerator.h` | [46–47](src/TrackGenerator.h#L46-L47), [149](src/TrackGenerator.h#L149) | Предварительное объявление структуры границы и объявление общего метода инициализации треков. |
 | `src/TrackGenerator3D.cpp` | [1553–1557](src/TrackGenerator3D.cpp#L1553-L1557) | Проверка, которая останавливает 3D-трассировку при наличии `HexLattice`. |
-| `src/TrackGeneratorSector.cpp` | [1–428](src/TrackGeneratorSector.cpp#L1-L428), новый файл | Реализация экспериментального генератора сектора. |
-| `src/TrackGeneratorSector.h` | [1–57](src/TrackGeneratorSector.h#L1-L57), новый файл | Объявление экспериментального генератора сектора. |
 | `src/Universe.cpp` | [2–5](src/Universe.cpp#L2-L5), [9–199](src/Universe.cpp#L9-L199), [1133–1142](src/Universe.cpp#L1133-L1142), [2625–2797](src/Universe.cpp#L2625-L2797) | Распознавание треугольника и шестигранника, вычисление габаритов по вершинам, реализация поиска плиток и пересечения граней `HexLattice`. |
 | `src/Universe.h` | [18](src/Universe.h#L18), [47–50](src/Universe.h#L47-L50), [131](src/Universe.h#L131), [133](src/Universe.h#L133), [143–144](src/Universe.h#L143-L144), [146–147](src/Universe.h#L146-L147), [227–234](src/Universe.h#L227-L234), [237–240](src/Universe.h#L237-L240), [257–258](src/Universe.h#L257-L258), [260–262](src/Universe.h#L260-L262), [285–318](src/Universe.h#L285-L318) | Тип `HEX_LATTICE`, виртуальные методы для специализированной решётки и объявление `HexLattice`. |
