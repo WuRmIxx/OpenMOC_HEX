@@ -23,10 +23,16 @@ index 4239dfd..7811cf5 100644
  %pythonappend Lattice::removeUniverse %{
          # SWIG 3
 diff --git a/src/Geometry.cpp b/src/Geometry.cpp
-index aede4ed..5d7b6fb 100644
+index aede4ed..b8c427d 100644
 --- a/src/Geometry.cpp
 +++ b/src/Geometry.cpp
-@@ -1870,13 +1870,10 @@ void Geometry::getFSRKeyFast(LocalCoords* coords, std::string& key) {
+@@ -1,4 +1,5 @@
+ #include "Geometry.h"
++#include "Timer.h"
+ 
+ /**
+  * @brief Resets the auto-generated unique IDs for Materials, Surfaces,
+@@ -1870,13 +1871,10 @@ void Geometry::getFSRKeyFast(LocalCoords* coords, std::string& key) {
   * @return the number of digits in base 10 of a number
   */
  int Geometry::getNumDigits(int number) {
@@ -43,7 +49,7 @@ index aede4ed..5d7b6fb 100644
    }
    return num_digits;
  }
-@@ -1891,19 +1888,16 @@ int Geometry::getNumDigits(int number) {
+@@ -1891,19 +1889,16 @@ int Geometry::getNumDigits(int number) {
   * @return the number of digits in base 10 of a number
   */
  void Geometry::printToString(std::string& str, int& index, int value) {
@@ -73,7 +79,27 @@ index aede4ed..5d7b6fb 100644
  }
  
  
-@@ -3528,7 +3522,15 @@ std::vector<double> Geometry::getUniqueZHeights(bool include_overlaid_mesh) {
+@@ -2047,6 +2042,9 @@ void Geometry::subdivideCells() {
+  */
+ void Geometry::initializeFlatSourceRegions() {
+ 
++  Timer timer;
++  timer.startTimer();
++
+   log_printf(NORMAL, "Initializing flat source regions...");
+ 
+   /* Subdivide Cells into sectors and rings */
+@@ -2069,6 +2067,9 @@ void Geometry::initializeFlatSourceRegions() {
+   /* Initialize CMFD */
+   if (_cmfd != NULL)
+     initializeCmfd();
++
++  timer.stopTimer();
++  timer.recordSplit("FSR initialization");
+ }
+ 
+ 
+@@ -3528,7 +3529,15 @@ std::vector<double> Geometry::getUniqueZHeights(bool include_overlaid_mesh) {
  
      /* Check if universe is actually a lattice */
      universeType type = curr_universe->getType();
@@ -90,7 +116,7 @@ index aede4ed..5d7b6fb 100644
  
        /* Get lattice dimensions */
        Lattice* lattice = static_cast<Lattice*>(curr_universe);
-@@ -3704,6 +3706,12 @@ std::vector<double> Geometry::getUniqueZPlanes() {
+@@ -3704,6 +3713,12 @@ std::vector<double> Geometry::getUniqueZPlanes() {
   */
  void Geometry::dumpToFile(std::string filename) {
  
@@ -103,7 +129,7 @@ index aede4ed..5d7b6fb 100644
    FILE* out;
    out = fopen(filename.c_str(), "w");
    if (out == NULL)
-@@ -3787,7 +3795,6 @@ void Geometry::dumpToFile(std::string filename) {
+@@ -3787,7 +3802,6 @@ void Geometry::dumpToFile(std::string filename) {
    /* Retrieve all surfaces, cells, and universes */
    std::map<int, Surface*> all_surfaces = getAllSurfaces();
    std::map<int, Cell*> all_cells = _root_universe->getAllCells();
@@ -345,8 +371,312 @@ index daeaf1d..946a517 100644
 +};
 +
  #endif /* REGION_H_ */
+diff --git a/src/Solver.cpp b/src/Solver.cpp
+index 37ce038..6df9afa 100644
+--- a/src/Solver.cpp
++++ b/src/Solver.cpp
+@@ -827,7 +827,9 @@ void Solver::initializeFSRs() {
+ 
+   /* Get an array of volumes indexed by FSR  */
+   _track_generator->initializeFSRVolumesBuffer();
++  _timer->startTimer();
+   _FSR_volumes = _track_generator->getFSRVolumes();
++  _timer->stopAndRecord("Solver FSR volumes");
+ 
+ #ifdef NGROUPS
+   if (_geometry->getNumEnergyGroups() != NGROUPS)
+@@ -1611,6 +1613,7 @@ void Solver::computeEigenvalue(int max_iters, residualType res_type) {
+   double k_prev = _k_eff;
+ 
+   /* Source iteration loop */
++  _timer->startTimer();
+   for (int i=0; i < max_iters; i++) {
+ 
+     /* Compute the stabilizing flux if necessary */
+@@ -1681,6 +1684,8 @@ void Solver::computeEigenvalue(int max_iters, residualType res_type) {
+       break;
+   }
+ 
++  _timer->stopAndRecord("Eigenvalue iterations");
++
+   if (_num_iterations == max_iters)
+     log_printf(WARNING, "Unable to converge the source distribution");
+ 
+@@ -1766,6 +1771,8 @@ void Solver::clearTimerSplits() {
+   /* Solver and sweep timers */
+   _timer->clearSplit("Total time");
+   _timer->clearSplit("Solver initialization");
++  _timer->clearSplit("Solver FSR volumes");
++  _timer->clearSplit("Eigenvalue iterations");
+   _timer->clearSplit("Transport Sweep");
+ #ifdef MPIx
+   _timer->clearSplit("Total transfer time");
+@@ -1809,28 +1816,10 @@ void Solver::printTimerReport() {
+     _timer->reduceTimer(_geometry->getMPICart());
+ #endif
+ 
+-  log_printf(TITLE, "TIMING REPORT");
+-
+-  /* Print track generation time */
+-  _track_generator->printTimerReport(false);
+-
+-  /* Get the total runtime */
++  // Restarted eigenvalue solves number the first new iteration from one.
++  _timer->printTimerReport(_num_iterations - int(_is_restart));
+   double tot_time = _timer->getSplit("Total time");
+-  msg_string = "Total time to solution";
+-  msg_string.resize(53, '.');
+-  log_printf(RESULT, "%s%1.4E sec", msg_string.c_str(), tot_time);
+-
+-  /* Solver initialization */
+-  double initialization = _timer->getSplit("Solver initialization");
+-  msg_string = "  Solver initialization";
+-  msg_string.resize(53, '.');
+-  log_printf(RESULT, "%s%1.4E sec", msg_string.c_str(), initialization);
+-
+-  /* Transport sweep */
+   double transport_sweep = _timer->getSplit("Transport Sweep");
+-  msg_string = "  Transport Sweep";
+-  msg_string.resize(53, '.');
+-  log_printf(RESULT, "%s%1.4E sec", msg_string.c_str(), transport_sweep);
+ 
+ #ifdef MPIx
+   /* Boundary track angular fluxes transfer */
+@@ -1900,6 +1889,8 @@ void Solver::printTimerReport() {
+ 
+   long num_integrations = 2 * _fluxes_per_track * total_num_segments *
+       _num_iterations;
++  if (num_integrations <= 0)
++    return;
+   double time_per_integration = transport_sweep / num_integrations *
+                                 (omp_get_max_threads() * num_ranks);
+   double time_per_integ_total = tot_time / num_integrations *
+@@ -1932,32 +1923,9 @@ void Solver::printTimerReport() {
+   set_separator_character('-');
+   log_printf(SEPARATOR, "-");
+ 
+-  msg_string = "           # tracks          # segments          # FSRs";
+-  log_printf(RESULT, "%s", msg_string.c_str());
+-  log_printf(SEPARATOR, "-");
+-
+-  int num_digits = (int) log10((double) total_num_tracks);
+-  num_digits += (int) log10((double) total_num_segments);
+-  num_digits += (int) log10((double) _geometry->getNumTotalFSRs());
+-
+-  num_digits = 66 - num_digits;
+-  num_digits /= 4;
+-
+-  std::stringstream msg;
+-
+-  for (int i=0; i < 4; i++) {
+-    for (int j=0; j < num_digits; j++)
+-      msg << " ";
+-
+-    if (i == 0)
+-      msg << total_num_tracks;
+-    else if (i == 1)
+-      msg << total_num_segments;
+-    else if (i == 2)
+-      msg << _geometry->getNumTotalFSRs();
+-  }
+-
+-  log_printf(RESULT, "%s", msg.str().c_str());
++  log_printf(RESULT, "%15s %15s %15s", "# tracks", "# segments", "# FSRs");
++  log_printf(RESULT, "%15ld %15ld %15ld", total_num_tracks, total_num_segments,
++             static_cast<long>(_geometry->getNumTotalFSRs()));
+   log_printf(SEPARATOR, "-");
+ }
+ 
+diff --git a/src/Timer.cpp b/src/Timer.cpp
+index 1002ea1..ff842fe 100644
+--- a/src/Timer.cpp
++++ b/src/Timer.cpp
+@@ -2,7 +2,6 @@
+ 
+ 
+ std::map<std::string, double> Timer::_timer_splits;
+-std::vector<double> Timer::_start_times;
+ 
+ 
+ /**
+@@ -11,11 +10,7 @@ std::vector<double> Timer::_start_times;
+  */
+ void Timer::startTimer() {
+ 
+-  double start_time = omp_get_wtime();
+-  _start_times.push_back(start_time);
+-  _running = true;
+-
+-  return;
++  _start_times.push_back(omp_get_wtime());
+ }
+ 
+ 
+@@ -25,20 +20,11 @@ void Timer::startTimer() {
+  */
+ void Timer::stopTimer() {
+ 
+-  if (_running) {
+-
+-    double end_time = omp_get_wtime();
+-    double start_time = _start_times.back();
+-
+-    _elapsed_time = end_time - start_time;
+-
+-    if (_start_times.empty())
+-      _running = false;
+-
+-    _start_times.pop_back();
+-  }
++  if (_start_times.empty())
++    return;
+ 
+-  return;
++  _elapsed_time = omp_get_wtime() - _start_times.back();
++  _start_times.pop_back();
+ }
+ 
+ 
+@@ -51,13 +37,91 @@ void Timer::stopTimer() {
+  */
+ void Timer::recordSplit(const char* msg) {
+ 
+-  double time = getTime();
+-  std::string msg_string = std::string(msg);
++  _timer_splits[msg] += getTime();
++}
+ 
+-  if (_timer_splits.find(msg_string) != _timer_splits.end())
+-    _timer_splits.at(msg_string) += time;
+-  else
+-    _timer_splits.insert(std::pair<std::string, double>(msg_string, time));
++
++/** Stop just the innermost interval and accumulate it under its name. */
++void Timer::stopAndRecord(const char* msg) {
++  if (_start_times.empty())
++    return;
++  stopTimer();
++  recordSplit(msg);
++}
++
++
++/** Print completed stages through the same logger as the transport solver.
++ *  Only top-level intervals contribute to the sum. A driver may wrap the
++ *  entire run in "Run time" to include work outside the measured stages.
++ */
++void Timer::printTimerReport(int iterations) {
++  struct Stage {
++    const char* key;
++    const char* label;
++    int depth;
++  };
++  static const Stage stages[] = {
++    {"Materials",              "Materials",                     0},
++    {"HDF5 creation",          "HDF5 creation",                 1},
++    {"HDF5 loading",           "HDF5 loading",                  1},
++    {"Geometry",               "Geometry construction",         0},
++    {"HexLattice",             "HexLattice and cells",          1},
++    {"FSR initialization",     "FSR initialization",            0},
++    {"Track Generation Time",  "Track generation",              0},
++    {"Track initialization",   "Track initialization",          1},
++    {"Track segmentation",     "Track segmentation",            1},
++    {"Volume initialization",  "Volume initialization",         0},
++    {"FSR volume calculation", "FSR volume calculation",        1},
++    {"Geometry checks",        "Geometry checks",               0},
++    {"Solver setup",           "Solver setup",                  0},
++    {"Total time",             "Total time to solution",        0},
++    {"Solver initialization",  "Solver initialization",         1},
++    {"Solver FSR volumes",     "FSR volume recalculation",      2},
++    {"Eigenvalue iterations",  "Eigenvalue iterations",         1},
++    {"Transport Sweep",        "Transport Sweep",               2},
++    {"Plotting",               "Plotting",                      0}
++  };
++
++  double measured = 0.;
++  for (const Stage& stage : stages)
++    if (stage.depth == 0)
++      measured += getSplit(stage.key);
++
++  const double wall = getSplit("Run time");
++  const bool full_run = wall > 0. && wall >= measured;
++  const double total = full_run ? wall : measured;
++  log_printf(TITLE, "TIMING REPORT");
++  log_printf(RESULT, "%-36s %13s %10s", "Stage (indented = included)",
++             "Seconds", full_run ? "% of run" : "% measured");
++
++  auto row = [total](const char* label, double seconds, int depth) {
++    std::string name(depth * 2, ' ');
++    name += label;
++    log_printf(RESULT, "%-36s %13.6f %9.3f%%", name.c_str(), seconds,
++               total > 0. ? 100. * seconds / total : 0.);
++  };
++
++  for (const Stage& stage : stages) {
++    auto entry = _timer_splits.find(stage.key);
++    if (entry == _timer_splits.end())
++      continue;
++    int depth = stage.depth;
++    if (depth == 2 && !_timer_splits.count("Eigenvalue iterations") &&
++        entry->first == "Transport Sweep")
++      depth = 1;
++    if (entry->first == "Solver FSR volumes" &&
++        !_timer_splits.count("Solver initialization"))
++      continue;
++    row(stage.label, entry->second, depth);
++  }
++  if (full_run)
++    row("Other work", wall - measured, 0);
++  log_printf(SEPARATOR, "-");
++  row(full_run ? "Total run time" : "Total measured time", total, 0);
++
++  if (iterations > 0 && _timer_splits.count("Eigenvalue iterations"))
++    log_printf(RESULT, "Mean iteration time (%d iterations): %.9f sec",
++               iterations, getSplit("Eigenvalue iterations") / iterations);
+ }
+ 
+ 
+diff --git a/src/Timer.h b/src/Timer.h
+index efdcaf2..9eb5be4 100644
+--- a/src/Timer.h
++++ b/src/Timer.h
+@@ -43,15 +43,12 @@ private:
+ 
+   /** A vector of floating point start times at each inclusive level
+    *  at which we are timing */
+-  static std::vector<double> _start_times;
++  std::vector<double> _start_times;
+ 
+   /** The time elapsed (seconds) for the current split */
+-  float _elapsed_time;
++  double _elapsed_time;
+ 
+-  /** Whether or not the Timer is running for the current split */
+-  bool _running;
+-
+-  /** A vector of the times and messages for each split */
++  /** Shared split totals. Record only outside OpenMP worker loops. */
+   static std::map<std::string, double> _timer_splits;
+ 
+   /**
+@@ -72,7 +69,6 @@ public:
+    * @brief Constructor sets the current split elapsed time to zero.
+    */
+   Timer() {
+-    _running = false;
+     _elapsed_time = 0;
+   }
+ 
+@@ -93,6 +89,8 @@ public:
+   void startTimer();
+   void stopTimer();
+   void recordSplit(const char* msg);
++  void stopAndRecord(const char* msg);
++  void printTimerReport(int iterations = 0);
+   double getTime();
+   double getSplit(const char* msg);
+   void printSplits();
 diff --git a/src/TrackGenerator.cpp b/src/TrackGenerator.cpp
-index 7b86a56..64a9af3 100644
+index 7b86a56..6052dcc 100644
 --- a/src/TrackGenerator.cpp
 +++ b/src/TrackGenerator.cpp
 @@ -1,6 +1,29 @@
@@ -379,7 +709,53 @@ index 7b86a56..64a9af3 100644
  
  /**
   * @brief Constructor for the TrackGenerator assigns default values.
-@@ -949,6 +972,29 @@ segmentationType TrackGenerator::getSegmentFormation() {
+@@ -135,13 +158,16 @@ void TrackGenerator::initializeVolumes() {
+     log_printf(ERROR, "Unable to initialize volumes since tracks "
+                "have not yet been generated");
+ 
++  _timer->startTimer();
+   Cell* cell;
+   Material* material;
+   int num_FSRs = _geometry->getNumFSRs();
+ 
+   /* Initialize a volume buffer and compute volumes */
+   initializeFSRVolumesBuffer();
++  _timer->startTimer();
+   FP_PRECISION* fsr_volumes = getFSRVolumes();
++  _timer->stopAndRecord("FSR volume calculation");
+ 
+   /* Reset cell and material volumes */
+   for (int i=0; i < num_FSRs; i++) {
+@@ -162,6 +188,8 @@ void TrackGenerator::initializeVolumes() {
+     material->incrementVolume(fsr_volumes[i]);
+     material->incrementNumInstances();
+   }
++
++  _timer->stopAndRecord("Volume initialization");
+ }
+ 
+ 
+@@ -826,7 +854,9 @@ void TrackGenerator::generateTracks() {
+                  "has been set for the TrackGenerator");
+ 
+     /* Initialize the Tracks */
++    _timer->startTimer();
+     initializeTracks();
++    _timer->stopAndRecord("Track initialization");
+ 
+     /* Initialize the track file directory and read in tracks if they exist */
+     //NOTE Useful for 2D simulations, currently broken
+@@ -836,7 +866,9 @@ void TrackGenerator::generateTracks() {
+     if (_use_input_file == false) {
+ 
+       /* Segmentize the tracks */
++      _timer->startTimer();
+       segmentize();
++      _timer->stopAndRecord("Track segmentation");
+       //FIXME HERE dumpSegmentsToFile();
+     }
+ 
+@@ -949,6 +981,29 @@ segmentationType TrackGenerator::getSegmentFormation() {
   */
  void TrackGenerator::initializeTracks() {
  
@@ -409,7 +785,7 @@ index 7b86a56..64a9af3 100644
    /* Make sure that the width and height of the Geometry are nonzero */
    if (_geometry->getWidthX() <= 0 || _geometry->getWidthY() <= 0)
      log_printf(ERROR, "The total height and width of the Geometry must"
-@@ -1077,6 +1123,214 @@ void TrackGenerator::initializeTracks() {
+@@ -1077,6 +1132,214 @@ void TrackGenerator::initializeTracks() {
  }
  
  
