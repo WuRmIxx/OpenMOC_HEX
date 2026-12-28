@@ -158,13 +158,16 @@ void TrackGenerator::initializeVolumes() {
     log_printf(ERROR, "Unable to initialize volumes since tracks "
                "have not yet been generated");
 
+  _timer->startTimer();
   Cell* cell;
   Material* material;
   int num_FSRs = _geometry->getNumFSRs();
 
   /* Initialize a volume buffer and compute volumes */
   initializeFSRVolumesBuffer();
+  _timer->startTimer();
   FP_PRECISION* fsr_volumes = getFSRVolumes();
+  _timer->stopAndRecord("FSR volume calculation");
 
   /* Reset cell and material volumes */
   for (int i=0; i < num_FSRs; i++) {
@@ -185,6 +188,8 @@ void TrackGenerator::initializeVolumes() {
     material->incrementVolume(fsr_volumes[i]);
     material->incrementNumInstances();
   }
+
+  _timer->stopAndRecord("Volume initialization");
 }
 
 
@@ -849,7 +854,9 @@ void TrackGenerator::generateTracks() {
                  "has been set for the TrackGenerator");
 
     /* Initialize the Tracks */
+    _timer->startTimer();
     initializeTracks();
+    _timer->stopAndRecord("Track initialization");
 
     /* Initialize the track file directory and read in tracks if they exist */
     //NOTE Useful for 2D simulations, currently broken
@@ -859,7 +866,9 @@ void TrackGenerator::generateTracks() {
     if (_use_input_file == false) {
 
       /* Segmentize the tracks */
+      _timer->startTimer();
       segmentize();
+      _timer->stopAndRecord("Track segmentation");
       //FIXME HERE dumpSegmentsToFile();
     }
 

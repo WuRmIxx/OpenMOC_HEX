@@ -1,4 +1,5 @@
 #include "Geometry.h"
+#include "Timer.h"
 
 /**
  * @brief Resets the auto-generated unique IDs for Materials, Surfaces,
@@ -2041,6 +2042,9 @@ void Geometry::subdivideCells() {
  */
 void Geometry::initializeFlatSourceRegions() {
 
+  Timer timer;
+  timer.startTimer();
+
   log_printf(NORMAL, "Initializing flat source regions...");
 
   /* Subdivide Cells into sectors and rings */
@@ -2063,6 +2067,9 @@ void Geometry::initializeFlatSourceRegions() {
   /* Initialize CMFD */
   if (_cmfd != NULL)
     initializeCmfd();
+
+  timer.stopTimer();
+  timer.recordSplit("FSR initialization");
 }
 
 
