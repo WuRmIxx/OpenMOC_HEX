@@ -37,13 +37,91 @@ void Timer::stopTimer() {
  */
 void Timer::recordSplit(const char* msg) {
 
-  double time = getTime();
-  std::string msg_string = std::string(msg);
+  _timer_splits[msg] += getTime();
+}
 
-  if (_timer_splits.find(msg_string) != _timer_splits.end())
-    _timer_splits.at(msg_string) += time;
-  else
-    _timer_splits.insert(std::pair<std::string, double>(msg_string, time));
+
+/** Stop just the innermost interval and accumulate it under its name. */
+void Timer::stopAndRecord(const char* msg) {
+  if (_start_times.empty())
+    return;
+  stopTimer();
+  recordSplit(msg);
+}
+
+
+/** Print completed stages through the same logger as the transport solver.
+ *  Only top-level intervals contribute to the sum. A driver may wrap the
+ *  entire run in "Run time" to include work outside the measured stages.
+ */
+void Timer::printTimerReport(int iterations) {
+  struct Stage {
+    const char* key;
+    const char* label;
+    int depth;
+  };
+  static const Stage stages[] = {
+    {"Materials",              "Materials",                     0},
+    {"HDF5 creation",          "HDF5 creation",                 1},
+    {"HDF5 loading",           "HDF5 loading",                  1},
+    {"Geometry",               "Geometry construction",         0},
+    {"HexLattice",             "HexLattice and cells",          1},
+    {"FSR initialization",     "FSR initialization",            0},
+    {"Track Generation Time",  "Track generation",              0},
+    {"Track initialization",   "Track initialization",          1},
+    {"Track segmentation",     "Track segmentation",            1},
+    {"Volume initialization",  "Volume initialization",         0},
+    {"FSR volume calculation", "FSR volume calculation",        1},
+    {"Geometry checks",        "Geometry checks",               0},
+    {"Solver setup",           "Solver setup",                  0},
+    {"Total time",             "Total time to solution",        0},
+    {"Solver initialization",  "Solver initialization",         1},
+    {"Solver FSR volumes",     "FSR volume recalculation",      2},
+    {"Eigenvalue iterations",  "Eigenvalue iterations",         1},
+    {"Transport Sweep",        "Transport Sweep",               2},
+    {"Plotting",               "Plotting",                      0}
+  };
+
+  double measured = 0.;
+  for (const Stage& stage : stages)
+    if (stage.depth == 0)
+      measured += getSplit(stage.key);
+
+  const double wall = getSplit("Run time");
+  const bool full_run = wall > 0. && wall >= measured;
+  const double total = full_run ? wall : measured;
+  log_printf(TITLE, "TIMING REPORT");
+  log_printf(RESULT, "%-36s %13s %10s", "Stage (indented = included)",
+             "Seconds", full_run ? "% of run" : "% measured");
+
+  auto row = [total](const char* label, double seconds, int depth) {
+    std::string name(depth * 2, ' ');
+    name += label;
+    log_printf(RESULT, "%-36s %13.6f %9.3f%%", name.c_str(), seconds,
+               total > 0. ? 100. * seconds / total : 0.);
+  };
+
+  for (const Stage& stage : stages) {
+    auto entry = _timer_splits.find(stage.key);
+    if (entry == _timer_splits.end())
+      continue;
+    int depth = stage.depth;
+    if (depth == 2 && !_timer_splits.count("Eigenvalue iterations") &&
+        entry->first == "Transport Sweep")
+      depth = 1;
+    if (entry->first == "Solver FSR volumes" &&
+        !_timer_splits.count("Solver initialization"))
+      continue;
+    row(stage.label, entry->second, depth);
+  }
+  if (full_run)
+    row("Other work", wall - measured, 0);
+  log_printf(SEPARATOR, "-");
+  row(full_run ? "Total run time" : "Total measured time", total, 0);
+
+  if (iterations > 0 && _timer_splits.count("Eigenvalue iterations"))
+    log_printf(RESULT, "Mean iteration time (%d iterations): %.9f sec",
+               iterations, getSplit("Eigenvalue iterations") / iterations);
 }
 
 

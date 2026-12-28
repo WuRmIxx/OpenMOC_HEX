@@ -827,7 +827,9 @@ void Solver::initializeFSRs() {
 
   /* Get an array of volumes indexed by FSR  */
   _track_generator->initializeFSRVolumesBuffer();
+  _timer->startTimer();
   _FSR_volumes = _track_generator->getFSRVolumes();
+  _timer->stopAndRecord("Solver FSR volumes");
 
 #ifdef NGROUPS
   if (_geometry->getNumEnergyGroups() != NGROUPS)
@@ -1682,8 +1684,7 @@ void Solver::computeEigenvalue(int max_iters, residualType res_type) {
       break;
   }
 
-  _timer->stopTimer();
-  _timer->recordSplit("Eigenvalue iterations");
+  _timer->stopAndRecord("Eigenvalue iterations");
 
   if (_num_iterations == max_iters)
     log_printf(WARNING, "Unable to converge the source distribution");
@@ -1770,6 +1771,7 @@ void Solver::clearTimerSplits() {
   /* Solver and sweep timers */
   _timer->clearSplit("Total time");
   _timer->clearSplit("Solver initialization");
+  _timer->clearSplit("Solver FSR volumes");
   _timer->clearSplit("Eigenvalue iterations");
   _timer->clearSplit("Transport Sweep");
 #ifdef MPIx
@@ -1814,28 +1816,10 @@ void Solver::printTimerReport() {
     _timer->reduceTimer(_geometry->getMPICart());
 #endif
 
-  log_printf(TITLE, "TIMING REPORT");
-
-  /* Print track generation time */
-  _track_generator->printTimerReport(false);
-
-  /* Get the total runtime */
+  // Restarted eigenvalue solves number the first new iteration from one.
+  _timer->printTimerReport(_num_iterations - int(_is_restart));
   double tot_time = _timer->getSplit("Total time");
-  msg_string = "Total time to solution";
-  msg_string.resize(53, '.');
-  log_printf(RESULT, "%s%1.4E sec", msg_string.c_str(), tot_time);
-
-  /* Solver initialization */
-  double initialization = _timer->getSplit("Solver initialization");
-  msg_string = "  Solver initialization";
-  msg_string.resize(53, '.');
-  log_printf(RESULT, "%s%1.4E sec", msg_string.c_str(), initialization);
-
-  /* Transport sweep */
   double transport_sweep = _timer->getSplit("Transport Sweep");
-  msg_string = "  Transport Sweep";
-  msg_string.resize(53, '.');
-  log_printf(RESULT, "%s%1.4E sec", msg_string.c_str(), transport_sweep);
 
 #ifdef MPIx
   /* Boundary track angular fluxes transfer */
@@ -1905,6 +1889,8 @@ void Solver::printTimerReport() {
 
   long num_integrations = 2 * _fluxes_per_track * total_num_segments *
       _num_iterations;
+  if (num_integrations <= 0)
+    return;
   double time_per_integration = transport_sweep / num_integrations *
                                 (omp_get_max_threads() * num_ranks);
   double time_per_integ_total = tot_time / num_integrations *
@@ -1937,32 +1923,9 @@ void Solver::printTimerReport() {
   set_separator_character('-');
   log_printf(SEPARATOR, "-");
 
-  msg_string = "           # tracks          # segments          # FSRs";
-  log_printf(RESULT, "%s", msg_string.c_str());
-  log_printf(SEPARATOR, "-");
-
-  int num_digits = (int) log10((double) total_num_tracks);
-  num_digits += (int) log10((double) total_num_segments);
-  num_digits += (int) log10((double) _geometry->getNumTotalFSRs());
-
-  num_digits = 66 - num_digits;
-  num_digits /= 4;
-
-  std::stringstream msg;
-
-  for (int i=0; i < 4; i++) {
-    for (int j=0; j < num_digits; j++)
-      msg << " ";
-
-    if (i == 0)
-      msg << total_num_tracks;
-    else if (i == 1)
-      msg << total_num_segments;
-    else if (i == 2)
-      msg << _geometry->getNumTotalFSRs();
-  }
-
-  log_printf(RESULT, "%s", msg.str().c_str());
+  log_printf(RESULT, "%15s %15s %15s", "# tracks", "# segments", "# FSRs");
+  log_printf(RESULT, "%15ld %15ld %15ld", total_num_tracks, total_num_segments,
+             static_cast<long>(_geometry->getNumTotalFSRs()));
   log_printf(SEPARATOR, "-");
 }
 

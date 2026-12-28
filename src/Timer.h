@@ -89,6 +89,8 @@ public:
   void startTimer();
   void stopTimer();
   void recordSplit(const char* msg);
+  void stopAndRecord(const char* msg);
+  void printTimerReport(int iterations = 0);
   double getTime();
   double getSplit(const char* msg);
   void printSplits();

@@ -8,11 +8,6 @@ python sector_only.py --threads 4 --plots расчёт и карта матер�
 При первом запуске и после изменения этого файла HDF5 создаётся автоматически.
 """
 
-import time
-
-if __name__ == '__main__':
-    program_start = time.perf_counter()
-
 import argparse
 import math
 from pathlib import Path
@@ -156,20 +151,20 @@ zones = {
 #                           Загрузка из HDF5
 ###############################################################################
 
-def load_materials(path=mgxs, times=None):
+def load_materials(path=mgxs):
+    timer = openmoc.Timer()
+    timer.startTimer()
     path = Path(path).resolve()
     if path == mgxs and writer.exists() and (
             not path.exists() or writer.stat().st_mtime_ns > path.stat().st_mtime_ns):
-        start = time.perf_counter()
+        timer.startTimer()
         print('Создание sector-mgxs.h5 ...', flush=True)
         runpy.run_path(str(writer))['write_hdf5'](path)
-        if times is not None:
-            times['write'] = time.perf_counter() - start
+        timer.stopAndRecord('HDF5 creation')
 
-    start = time.perf_counter()
+    timer.startTimer()
     materials = materialize.load_from_hdf5(path.name, str(path.parent))
-    if times is not None:
-        times['read'] = time.perf_counter() - start
+    timer.stopAndRecord('HDF5 loading')
     used = {n for row in layout for label in row for n in zones[label]}
     if not used.issubset(materials):
         raise ValueError('В HDF5 нужны числовые ID зон. Запустите sector-mgxs-hdf5.py.')
@@ -181,6 +176,7 @@ def load_materials(path=mgxs, times=None):
     # OpenMOC подставляет ZERO_SIGMA_T при загрузке, сам HDF5 не меняется.
     for n, material in materials.items():
         material.setName('MATR%d' % n)
+    timer.stopAndRecord('Materials')
     return materials
 
 
@@ -233,15 +229,14 @@ def make_layout(materials):
 #                       Границы сектора и геометрия
 ###############################################################################
 
-def build_geometry(outer_boundary=openmoc.REFLECTIVE, h5_path=mgxs, times=None):
+def build_geometry(outer_boundary=openmoc.REFLECTIVE, h5_path=mgxs):
     """Вернуть геометрию сектора и список Universe плиток по r, затем q."""
-    start = time.perf_counter()
-    materials = load_materials(h5_path, times)
-    geometry_start = time.perf_counter()
+    materials = load_materials(h5_path)
+    timer = openmoc.Timer()
+    timer.startTimer()  # Геометрия целиком
+    timer.startTimer()  # Только заполнение HexLattice
     lattice = make_layout(materials)
-    if times is not None:
-        times['lattice'] = time.perf_counter() - geometry_start
-        times['materials'] = geometry_start - start
+    timer.stopAndRecord('HexLattice')
 
     bottom = openmoc.Plane(0., 1., 0., 0.)
     diagonal = openmoc.Plane(sqrt3 / 2, -0.5, 0., 0.)
@@ -264,8 +259,7 @@ def build_geometry(outer_boundary=openmoc.REFLECTIVE, h5_path=mgxs, times=None):
     tiles = [lattice.getUniverse(q, r, 0)
              for r, row in enumerate(reversed(layout))
              for q, _ in enumerate(row)]
-    if times is not None:
-        times['geometry'] = time.perf_counter() - geometry_start
+    timer.stopAndRecord('Geometry')
     return geometry, tiles
 
 
@@ -273,75 +267,22 @@ def build_geometry(outer_boundary=openmoc.REFLECTIVE, h5_path=mgxs, times=None):
 #                          Треки и расчёт k_eff
 ###############################################################################
 
-def print_timing_report(times, timer, iterations, total):
-    """Вложенные строки входят в родительский этап. Проценты от всего запуска."""
-    split = timer.getSplit
-    accounted = 0.
-
-    def row(label, seconds, depth=0):
-        nonlocal accounted
-        if depth == 0:
-            accounted += seconds
-        name = '  ' * depth + label
-        print(f'{name:<46} {seconds:12.6f} {100 * seconds / total:9.3f}%')
-
-    print('\nTIMING REPORT')
-    print(f'{"Этап (отступ — часть этапа выше)":<46} {"Секунды":>12} {"От общего":>10}')
-    if 'startup' in times:
-        row('Импорт и параметры запуска', times['startup'])
-    row('Материалы', times['materials'])
-    if 'write' in times:
-        row('Создание HDF5', times['write'], 1)
-    row('Загрузка из HDF5', times['read'], 1)
-    row('Геометрия', times['geometry'])
-    row('HexLattice и заполнение ячеек', times['lattice'], 1)
-    row('Инициализация FSR', split('FSR initialization'))
-    row('Генерация лучей', split('Track Generation Time'))
-    row('Создание лучей', split('Track initialization'), 1)
-    row('Сегментация', split('Track segmentation'), 1)
-    row('Инициализация объёмов', split('Volume initialization'))
-    row('Расчёт объёмов FSR', times['volumes'], 1)
-    row('Проверка площади и материалов', times['checks'])
-    if iterations is not None:
-        row('Создание и настройка CPUSolver', times['setup'])
-        row('Решение (computeEigenvalue)', split('Total time'))
-        row('Инициализация решателя', split('Solver initialization'), 1)
-        # getFSRVolumes вызывается ещё раз внутри Solver::initializeFSRs.
-        row('Пересчёт объёмов FSR', split('FSR volume calculation') - times['volumes'], 2)
-        loop = split('Eigenvalue iterations')
-        row('Итерационный цикл', loop, 1)
-        row('Транспортные проходы', split('Transport Sweep'), 2)
-    if 'plots' in times:
-        row('Построение графиков', times['plots'])
-    row('Прочие операции', total - accounted)
-    print('-' * 70)
-    row('Полное время', total)
-    if iterations:
-        print(f'Среднее время итерации ({iterations} ит.) = {loop / iterations:.9f} с')
-
-
-def run(args, started=None):
-    now = time.perf_counter()
-    times = {}
-    if started is None:
-        started = now
-    else:
-        times['startup'] = now - started
+def run(args):
     timer = openmoc.Timer()
-    timer.clearSplits()  # Общая таблица OpenMOC. Один сброс на запуск.
+    if not hasattr(timer, 'stopAndRecord'):
+        raise RuntimeError('Требуется новая сборка OpenMOC_HEX. Проверьте PYTHONPATH.')
+    timer.clearSplits()
+    timer.startTimer()  # Весь расчёт до вывода отчёта.
     boundary = openmoc.REFLECTIVE if args.outer_bc == 'reflective' else openmoc.VACUUM
-    geometry, _ = build_geometry(boundary, args.h5, times)
+    geometry, _ = build_geometry(boundary, args.h5)
     geometry.initializeFlatSourceRegions()
-    if not timer.getSplit('FSR initialization'):
-        raise RuntimeError('Пересоберите OpenMOC с таймерами и проверьте путь импорта.')
 
     track_generator = openmoc.TrackGenerator(geometry, args.num_azim, args.spacing)
     track_generator.setNumThreads(1)  # Последовательная трассировка, параллельный решатель
     track_generator.generateTracks()
     track_generator.initializeVolumes()
-    times['volumes'] = timer.getSplit('FSR volume calculation')
 
-    start = time.perf_counter()
+    timer.startTimer()
     count = geometry.getNumFSRs()
     area = sum(track_generator.getFSRVolume(i) for i in range(count))
     if not math.isclose(area, width**2/(4*sqrt3), rel_tol=5.e-6):
@@ -351,29 +292,32 @@ def run(args, started=None):
     if sorted(actual) != sorted(expected):
         raise RuntimeError('Номера материалов в FSR расходятся с картой зон')
     print('sector: %d FSR, %.6f cm^2' % (count, area), flush=True)
-    times['checks'] = time.perf_counter() - start
+    timer.stopAndRecord('Geometry checks')
 
-    iterations = None
     if args.solve:
-        start = time.perf_counter()
+        timer.startTimer()
         solver = openmoc.CPUSolver(track_generator)
         solver.setNumThreads(args.threads)
         solver.setConvergenceThreshold(tolerance)
-        times['setup'] = time.perf_counter() - start
+        timer.stopAndRecord('Solver setup')
         solver.computeEigenvalue(max_iters)
-        iterations = solver.getNumIterations()
-        if iterations >= max_iters:
-            print_timing_report(times, timer, iterations, time.perf_counter() - started)
+        if solver.getNumIterations() >= max_iters:
+            timer.stopAndRecord('Run time')
+            solver.printTimerReport()
             raise RuntimeError('Расчёт не сошёлся')
-        print('k_eff = %.8f (%d iterations)' % (solver.getKeff(), iterations))
+        print('k_eff = %.8f (%d iterations)' % (solver.getKeff(), solver.getNumIterations()))
 
     if args.plots:
-        start = time.perf_counter()
+        timer.startTimer()
         import openmoc.plotter as plotter
         plotter.plot_materials(geometry, gridsize=700)
-        times['plots'] = time.perf_counter() - start
+        timer.stopAndRecord('Plotting')
 
-    print_timing_report(times, timer, iterations, time.perf_counter() - started)
+    timer.stopAndRecord('Run time')
+    if args.solve:
+        solver.printTimerReport()
+    else:
+        timer.printTimerReport()
 
 
 if __name__ == '__main__':
@@ -391,4 +335,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.num_azim <= 0 or args.num_azim % 12 or args.spacing <= 0 or args.threads < 1:
         parser.error('Число азимутов должно быть кратно 12, шаг и число потоков положительны.')
-    run(args, program_start)
+    run(args)
